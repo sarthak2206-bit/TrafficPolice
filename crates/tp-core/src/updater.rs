@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::models::UpdateCheckResult;
 
 pub const DEFAULT_UPDATE_URL: &str =
-    "https://github.com/sarthak2206-bit/assteroid_destroyer/releases/latest/download/version.json";
+    "https://github.com/sarthak2206-bit/TrafficPolice/releases/latest/download/version.json";
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const DETACHED_PROCESS: u32 = 0x0000_0008;

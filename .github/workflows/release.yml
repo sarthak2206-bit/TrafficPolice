@@ -37,7 +37,7 @@ jobs:
           $ver = $tag.TrimStart("v")
           $manifest = @{
             version = $ver
-            url = "https://github.com/sarthak2206-bit/assteroid_destroyer/releases/latest/download/TrafficPolice.exe"
+            url = "https://github.com/sarthak2206-bit/TrafficPolice/releases/latest/download/TrafficPolice.exe"
           } | ConvertTo-Json
           Set-Content -Path dist\version.json -Value $manifest -Encoding UTF8
 
