@@ -3,19 +3,24 @@ use std::ffi::c_void;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::os::windows::process::CommandExt;
 use std::process::Command;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, NO_ERROR};
+use windows::Win32::Foundation::{CloseHandle, ERROR_INSUFFICIENT_BUFFER, NO_ERROR};
 use windows::Win32::NetworkManagement::IpHelper::{
-    GetExtendedTcpTable, GetExtendedUdpTable, MIB_TCP6ROW_OWNER_PID, MIB_TCP6TABLE_OWNER_PID,
-    MIB_TCPROW_OWNER_PID, MIB_TCPTABLE_OWNER_PID, MIB_UDP6ROW_OWNER_PID, MIB_UDP6TABLE_OWNER_PID,
-    MIB_UDPROW_OWNER_PID, MIB_UDPTABLE_OWNER_PID, TCP_TABLE_OWNER_PID_ALL, UDP_TABLE_OWNER_PID,
+    FreeMibTable, GetExtendedTcpTable, GetExtendedUdpTable, GetIfTable2, MIB_IF_TABLE2,
+    MIB_TCP6ROW_OWNER_PID, MIB_TCP6TABLE_OWNER_PID, MIB_TCPROW_OWNER_PID, MIB_TCPTABLE_OWNER_PID,
+    MIB_UDP6ROW_OWNER_PID, MIB_UDP6TABLE_OWNER_PID, MIB_UDPROW_OWNER_PID, MIB_UDPTABLE_OWNER_PID,
+    TCP_TABLE_OWNER_PID_ALL, UDP_TABLE_OWNER_PID,
 };
+use windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
 use windows::Win32::Networking::WinSock::{AF_INET, AF_INET6};
 use windows::Win32::System::Registry::{
     RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ, REG_DWORD,
     REG_EXPAND_SZ, REG_SZ, REG_VALUE_TYPE,
+};
+use windows::Win32::System::Threading::{
+    GetProcessIoCounters, OpenProcess, IO_COUNTERS, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 
 use crate::discovery::{normalize_path, stable_id};
@@ -481,5 +486,132 @@ impl AskTracker {
     pub fn clear_for_exe(&mut self, exe_path: &str) {
         let prefix = format!("{}|", normalize_path(exe_path));
         self.seen_keys.retain(|k| !k.starts_with(&prefix));
+    }
+}
+
+/// Reads total (rx_octets, tx_octets) across active non-loopback interfaces via `GetIfTable2` (Win10/11).
+pub fn read_system_if_octets() -> Option<(u64, u64)> {
+    let mut table: *mut MIB_IF_TABLE2 = std::ptr::null_mut();
+    if unsafe { GetIfTable2(&mut table) }.is_err() || table.is_null() {
+        return None;
+    }
+
+    let mut total_in = 0u64;
+    let mut total_out = 0u64;
+    unsafe {
+        let rows = std::slice::from_raw_parts((*table).Table.as_ptr(), (*table).NumEntries as usize);
+        for row in rows {
+            // Skip software loopback (Type 24) and down interfaces.
+            if row.Type == 24 || row.OperStatus != IfOperStatusUp {
+                continue;
+            }
+            // Count physical/wireless interfaces (Ethernet=6, IEEE80211=71, or has MAC address) to avoid NDIS filter double-counting.
+            if row.PhysicalAddressLength > 0 || row.Type == 6 || row.Type == 71 {
+                total_in = total_in.saturating_add(row.InOctets);
+                total_out = total_out.saturating_add(row.OutOctets);
+            }
+        }
+        FreeMibTable(table as *const c_void);
+    }
+
+    Some((total_in, total_out))
+}
+
+/// Reads cumulative I/O transfer bytes for a process via `GetProcessIoCounters` (Win10/11, no elevation needed).
+pub fn read_process_io_bytes(pid: u32) -> Option<u64> {
+    if pid <= 4 {
+        return None;
+    }
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
+    let mut counters = IO_COUNTERS::default();
+    let ok = unsafe { GetProcessIoCounters(handle, &mut counters) };
+    unsafe {
+        let _ = CloseHandle(handle);
+    }
+    if ok.is_err() {
+        return None;
+    }
+    Some(
+        counters
+            .ReadTransferCount
+            .saturating_add(counters.WriteTransferCount)
+            .saturating_add(counters.OtherTransferCount),
+    )
+}
+
+/// Tracks system-wide and per-group network throughput (KB/s) and recent history.
+#[derive(Debug, Default)]
+pub struct BandwidthTracker {
+    last_sample_time: Option<Instant>,
+    last_sys_octets: Option<(u64, u64)>,
+    total_history_kbps: Vec<f64>,
+    last_group_bytes: HashMap<String, u64>,
+    group_history_kbps: HashMap<String, Vec<f64>>,
+}
+
+impl BandwidthTracker {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Samples system-wide RX/TX KB/s and returns `(rx_kbps, tx_kbps, total_history_kbps, elapsed_secs)`.
+    pub fn sample_system(&mut self) -> (f64, f64, Vec<f64>, f64) {
+        let now = Instant::now();
+        let elapsed = self
+            .last_sample_time
+            .map(|prev| now.duration_since(prev).as_secs_f64())
+            .unwrap_or(0.0);
+        self.last_sample_time = Some(now);
+
+        let (mut rx_kbps, mut tx_kbps) = (0.0, 0.0);
+        if let Some((cur_in, cur_out)) = read_system_if_octets() {
+            if let Some((prev_in, prev_out)) = self.last_sys_octets {
+                if elapsed > 0.1 {
+                    let d_in = cur_in.saturating_sub(prev_in) as f64;
+                    let d_out = cur_out.saturating_sub(prev_out) as f64;
+                    rx_kbps = (d_in / elapsed / 1024.0).clamp(0.0, 10_000_000.0);
+                    tx_kbps = (d_out / elapsed / 1024.0).clamp(0.0, 10_000_000.0);
+                }
+            }
+            self.last_sys_octets = Some((cur_in, cur_out));
+        }
+
+        let total = (rx_kbps + tx_kbps).clamp(0.0, 10_000_000.0);
+        self.total_history_kbps.push((total * 10.0).round() / 10.0);
+        if self.total_history_kbps.len() > 16 {
+            let excess = self.total_history_kbps.len() - 16;
+            self.total_history_kbps.drain(0..excess);
+        }
+
+        (
+            (rx_kbps * 10.0).round() / 10.0,
+            (tx_kbps * 10.0).round() / 10.0,
+            self.total_history_kbps.clone(),
+            elapsed,
+        )
+    }
+
+    /// Samples throughput for a software group given its current cumulative bytes and elapsed seconds.
+    pub fn sample_group(&mut self, group_id: &str, current_bytes: u64, elapsed_secs: f64) -> Vec<f64> {
+        let mut kbps = 0.0;
+        if let Some(&prev_bytes) = self.last_group_bytes.get(group_id) {
+            if elapsed_secs > 0.1 && current_bytes >= prev_bytes {
+                let delta = (current_bytes - prev_bytes) as f64;
+                kbps = (delta / elapsed_secs / 1024.0).clamp(0.0, 10_000_000.0);
+            }
+        }
+        self.last_group_bytes
+            .insert(group_id.to_string(), current_bytes);
+
+        let hist = self
+            .group_history_kbps
+            .entry(group_id.to_string())
+            .or_default();
+        hist.push((kbps * 10.0).round() / 10.0);
+        if hist.len() > 12 {
+            let excess = hist.len() - 12;
+            hist.drain(0..excess);
+        }
+        hist.clone()
     }
 }

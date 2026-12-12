@@ -2,8 +2,8 @@
 
 const state = {
   snapshot: null,
-  appVersion: '1.0.2',
-  activeTab: 'permissions',
+  appVersion: '1.0.3',
+  activeTab: 'firewall',
   filter: 'all',
   expandedGroups: new Set(),
   pollTimer: null,
@@ -11,7 +11,21 @@ const state = {
   mutationEpoch: 0,
   pendingKeys: new Set(),
   connHistory: [],
+  iconCache: new Map(),
+  iconPending: new Set(),
 };
+
+async function windowMinimize() {
+  try { await tauriInvoke('window_minimize'); } catch (_) {}
+}
+
+async function windowToggleMaximize() {
+  try { await tauriInvoke('window_toggle_maximize'); } catch (_) {}
+}
+
+async function windowHideToTray() {
+  try { await tauriInvoke('window_hide_to_tray'); } catch (_) {}
+}
 
 const isTauri = () => Boolean(window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke);
 
@@ -137,13 +151,9 @@ function updateThemeButton() {
 
 // ---------- Navigation & Filters ----------
 const TAB_META = {
-  permissions: {
-    title: 'App permissions',
-    sub: 'Control per-app Windows Firewall rules and network permissions.',
-  },
   firewall: {
     title: 'Apps & Firewall',
-    sub: 'Manage collective software groups and individual executable overrides.',
+    sub: 'Control per-app Windows Firewall rules, live bandwidth, and network permissions.',
   },
   network: {
     title: 'Proxies & Networks',
@@ -165,11 +175,11 @@ function switchTab(tab) {
     btn.classList.toggle('active', btn.dataset.tab === tab);
   });
 
-  const meta = TAB_META[tab] || TAB_META.permissions;
+  const meta = TAB_META[tab] || TAB_META.firewall;
   document.getElementById('pageTitle').textContent = meta.title;
   document.getElementById('pageSubtitle').textContent = meta.sub;
 
-  const isAppsView = tab === 'permissions' || tab === 'firewall';
+  const isAppsView = tab === 'firewall';
   document.getElementById('viewApps').classList.toggle('hidden', !isAppsView);
   document.getElementById('viewNetwork').classList.toggle('hidden', tab !== 'network');
   document.getElementById('viewSettings').classList.toggle('hidden', tab !== 'settings');
@@ -519,7 +529,7 @@ function renderAll() {
   updateCategoryOptions(snap.groups || []);
 
   // Active View
-  if (state.activeTab === 'permissions' || state.activeTab === 'firewall') {
+  if (state.activeTab === 'firewall') {
     renderApps();
   } else if (state.activeTab === 'network') {
     renderNetwork();
@@ -538,10 +548,19 @@ function renderKpis(snap) {
   document.getElementById('statConns').textContent = String(snap.total_active_connections || 0);
   document.getElementById('statAsks').textContent = String((snap.pending_asks || []).length);
 
-  // Update total sparkline if history exists
+  const rx = Number(snap.total_rx_kbps || 0);
+  const tx = Number(snap.total_tx_kbps || 0);
+  const tpEl = document.getElementById('statThroughput');
+  if (tpEl) {
+    tpEl.textContent = `↓ ${formatRate(rx)} • ↑ ${formatRate(tx)}`;
+  }
+
+  const history = (snap.total_history_kbps && snap.total_history_kbps.length >= 2)
+    ? snap.total_history_kbps
+    : state.connHistory;
   const svg = document.getElementById('totalSparkline');
-  if (svg && state.connHistory.length >= 2) {
-    const pts = buildSparklinePoints(state.connHistory, 88, 26);
+  if (svg && history.length >= 2) {
+    const pts = buildSparklinePoints(history, 88, 26);
     svg.innerHTML = `<polyline fill="none" stroke="#3b82f6" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" points="${pts}"></polyline>`;
   }
 }
@@ -647,20 +666,94 @@ function renderApps() {
   }
 
   list.innerHTML = groups.map((g) => renderGroupRow(g)).join('');
+  ensureIconsForGroups(groups);
+}
+
+async function ensureIconsForGroups(groups) {
+  if (!isTauri()) return;
+  const toFetch = [];
+  for (const g of groups) {
+    const children = g.children || [];
+    const primary = children.find((c) => c.is_running) || children[0];
+    if (primary && primary.exe_path && !state.iconCache.has(primary.exe_path) && !state.iconPending.has(primary.exe_path)) {
+      toFetch.push(primary.exe_path);
+    }
+    if (state.expandedGroups.has(g.id)) {
+      for (const c of children) {
+        if (c.exe_path && !state.iconCache.has(c.exe_path) && !state.iconPending.has(c.exe_path)) {
+          toFetch.push(c.exe_path);
+        }
+      }
+    }
+    if (toFetch.length >= 40) break;
+  }
+
+  const unique = Array.from(new Set(toFetch));
+  if (!unique.length) return;
+  unique.forEach((p) => state.iconPending.add(p));
+
+  try {
+    const map = await tauriInvoke('get_exe_icons', { paths: unique });
+    let updated = false;
+    for (const p of unique) {
+      const dataUrl = (map && map[p]) || null;
+      if (dataUrl) updated = true;
+      state.iconCache.set(p, dataUrl);
+      state.iconPending.delete(p);
+    }
+    if (updated && state.activeTab === 'firewall') {
+      renderApps();
+    }
+  } catch (err) {
+    unique.forEach((p) => state.iconPending.delete(p));
+  }
+}
+
+function getGroupIconHtml(g) {
+  const children = g.children || [];
+  const primary = children.find((c) => c.is_running) || children[0];
+  if (primary && primary.exe_path) {
+    const src = state.iconCache.get(primary.exe_path);
+    if (src) {
+      return `<div class="app-icon"><img class="app-icon-img" src="${src}" alt="" /></div>`;
+    }
+  }
+  return `<div class="app-icon">${esc(getInitials(g.name))}</div>`;
+}
+
+function formatRate(kbps) {
+  const n = Number(kbps || 0);
+  if (n >= 1024) return `${(n / 1024).toFixed(1)} MB/s`;
+  if (n >= 1) return `${n.toFixed(1)} KB/s`;
+  if (n > 0.05) return `${n.toFixed(1)} KB/s`;
+  return '0 KB/s';
+}
+
+function formatBytes(bytes) {
+  const b = Number(bytes || 0);
+  if (b >= 1073741824) return `${(b / 1073741824).toFixed(2)} GB`;
+  if (b >= 1048576) return `${(b / 1048576).toFixed(1)} MB`;
+  if (b >= 1024) return `${(b / 1024).toFixed(0)} KB`;
+  return `${b} B`;
 }
 
 function renderGroupRow(g) {
   const children = g.children || [];
   const isExpanded = state.expandedGroups.has(g.id);
   const runningChildren = children.filter((c) => c.is_running).length;
-  const initials = getInitials(g.name);
   const subParts = [];
   if (g.active_connections_count > 0) subParts.push(`${g.active_connections_count} conn`);
+  if (g.bytes_total > 0) subParts.push(formatBytes(g.bytes_total));
   if (g.publisher) subParts.push(g.publisher);
   else if (g.install_location) subParts.push(g.install_location);
   else subParts.push(`${children.length} executable(s)`);
 
-  const sparkPts = rowSparklinePoints(g.active_connections_count || 0);
+  const hist = g.traffic_history_kbps || [];
+  const latestKbps = hist.length ? hist[hist.length - 1] : 0;
+  const sparkPts = hist.length >= 2
+    ? buildSparklinePoints(hist, 56, 18)
+    : rowSparklinePoints(g.active_connections_count || 0);
+  const hasTraffic = latestKbps > 0.05 || (g.active_connections_count || 0) > 0;
 
   return `
     <div class="group-block">
@@ -675,7 +768,7 @@ function renderGroupRow(g) {
               <polyline points="9 18 15 12 9 6"></polyline>
             </svg>
           </button>
-          <div class="app-icon">${esc(initials)}</div>
+          ${getGroupIconHtml(g)}
           <div class="group-info">
             <div class="group-title-row">
               <span class="group-title">${esc(g.name)}</span>
@@ -696,9 +789,12 @@ function renderGroupRow(g) {
         </div>
 
         <div class="conn-cell">
-          <span><span class="conn-num">${g.active_connections_count || 0}</span> <span class="conn-unit">conn</span></span>
+          <div class="conn-stack">
+            <span><span class="conn-num">${g.active_connections_count || 0}</span> <span class="conn-unit">conn</span></span>
+            <span class="conn-rate">${latestKbps > 0.05 ? formatRate(latestKbps) : (g.bytes_total > 0 ? formatBytes(g.bytes_total) : '0 KB/s')}</span>
+          </div>
           <svg class="row-sparkline" viewBox="0 0 56 18" preserveAspectRatio="none">
-            <polyline fill="none" stroke="${g.active_connections_count > 0 ? '#3b82f6' : '#475569'}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" points="${sparkPts}"></polyline>
+            <polyline fill="none" stroke="${hasTraffic ? '#3b82f6' : '#475569'}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" points="${sparkPts}"></polyline>
           </svg>
         </div>
       </div>
@@ -728,10 +824,14 @@ function renderGroupSelect(groupId, direction, activeAction) {
 function renderChildRow(c) {
   const pids = (c.pids || []).join(', ');
   const connCount = (c.connections || []).length;
+  const iconSrc = c.exe_path ? state.iconCache.get(c.exe_path) : null;
+  const iconHtml = iconSrc
+    ? `<img class="child-icon-img" src="${iconSrc}" alt="" />`
+    : `<div class="exe-badge">EXE</div>`;
   return `
     <div class="child-row">
       <div class="child-left">
-        <div class="exe-badge">EXE</div>
+        ${iconHtml}
         <div class="child-meta">
           <div class="child-name-row">
             <span class="child-name">${esc(c.name)}</span>
@@ -1104,14 +1204,14 @@ function mockInvoke(cmd, args) {
     showToast('Relaunch as Admin is only available in the desktop app.');
     return null;
   }
-  if (cmd === 'get_app_version') return '1.0.2';
+  if (cmd === 'get_app_version') return '1.0.3';
   if (cmd === 'check_and_stage_update') {
     return {
-      current_version: '1.0.2',
+      current_version: '1.0.3',
       available: false,
       remote_version: null,
       source: '',
-      message: "You're up to date (v1.0.2)",
+      message: "You're up to date (v1.0.3)",
     };
   }
   if (cmd === 'restart_with_staged_update') {

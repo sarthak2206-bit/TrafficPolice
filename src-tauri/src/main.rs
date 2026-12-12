@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use tauri::{
     menu::{Menu, MenuItem},
@@ -146,6 +147,30 @@ fn restart_with_staged_update(
 }
 
 #[tauri::command]
+fn get_exe_icons(state: State<'_, AppState>, paths: Vec<String>) -> HashMap<String, String> {
+    state.engine.get_exe_icons(paths)
+}
+
+#[tauri::command]
+fn window_minimize(window: tauri::WebviewWindow) -> Result<(), String> {
+    window.minimize().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn window_toggle_maximize(window: tauri::WebviewWindow) -> Result<(), String> {
+    if window.is_maximized().map_err(|e| e.to_string())? {
+        window.unmaximize().map_err(|e| e.to_string())
+    } else {
+        window.maximize().map_err(|e| e.to_string())
+    }
+}
+
+#[tauri::command]
+fn window_hide_to_tray(window: tauri::WebviewWindow) -> Result<(), String> {
+    window.hide().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn relaunch_as_admin(app: tauri::AppHandle) -> Result<(), String> {
     #[cfg(windows)]
     {
@@ -260,7 +285,11 @@ fn main() {
             check_for_update,
             apply_self_update,
             check_and_stage_update,
-            restart_with_staged_update
+            restart_with_staged_update,
+            get_exe_icons,
+            window_minimize,
+            window_toggle_maximize,
+            window_hide_to_tray
         ])
         .build(tauri::generate_context!())
         .expect("error while building TrafficPolice")

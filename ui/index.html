@@ -10,6 +10,25 @@
   <!-- Interactive Dot-Matrix Background Canvas -->
   <canvas id="dotCanvas" aria-hidden="true"></canvas>
 
+  <!-- Custom Frameless Title Bar -->
+  <div class="custom-titlebar" data-tauri-drag-region>
+    <div class="titlebar-left" data-tauri-drag-region>
+      <img src="logo.svg" class="titlebar-logo" alt="TrafficPolice" data-tauri-drag-region />
+      <span class="titlebar-title" data-tauri-drag-region>TrafficPolice</span>
+    </div>
+    <div class="titlebar-controls">
+      <button class="titlebar-btn" onclick="windowMinimize()" title="Minimize" aria-label="Minimize">
+        <svg width="11" height="11" viewBox="0 0 12 12"><rect x="1" y="5.5" width="10" height="1.2" fill="currentColor"/></svg>
+      </button>
+      <button class="titlebar-btn" onclick="windowToggleMaximize()" title="Maximize / Restore" aria-label="Maximize">
+        <svg width="11" height="11" viewBox="0 0 12 12"><rect x="1.5" y="1.5" width="9" height="9" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>
+      </button>
+      <button class="titlebar-btn titlebar-close" onclick="windowHideToTray()" title="Minimize to Tray" aria-label="Close to Tray">
+        <svg width="11" height="11" viewBox="0 0 12 12"><path d="M2 2 L10 10 M10 2 L2 10" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>
+      </button>
+    </div>
+  </div>
+
   <div class="app-layout">
     <!-- Left Sidebar -->
     <aside class="sidebar">
@@ -21,17 +40,7 @@
       </div>
 
       <nav class="sidebar-nav" role="tablist">
-        <button class="nav-item active" data-tab="permissions" onclick="switchTab('permissions')">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <rect x="3" y="3" width="7" height="7" rx="1"></rect>
-            <rect x="14" y="3" width="7" height="7" rx="1"></rect>
-            <rect x="3" y="14" width="7" height="7" rx="1"></rect>
-            <rect x="14" y="14" width="7" height="7" rx="1"></rect>
-          </svg>
-          <span>App permissions</span>
-        </button>
-
-        <button class="nav-item" data-tab="firewall" onclick="switchTab('firewall')">
+        <button class="nav-item active" data-tab="firewall" onclick="switchTab('firewall')">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
             <path d="M9 12l2 2 4-4"/>
@@ -75,8 +84,8 @@
       <!-- Top Header -->
       <header class="main-header">
         <div class="header-titles">
-          <h1 class="page-title" id="pageTitle">App permissions</h1>
-          <p class="page-sub" id="pageSubtitle">Control per-app Windows Firewall rules and network permissions.</p>
+          <h1 class="page-title" id="pageTitle">Apps &amp; Firewall</h1>
+          <p class="page-sub" id="pageSubtitle">Control per-app Windows Firewall rules, live bandwidth, and network permissions.</p>
         </div>
 
         <div class="header-actions">
@@ -88,7 +97,7 @@
             <span id="firewallStatusText">Firewall: Active</span>
           </div>
 
-          <span class="version-pill" id="versionPill">v1.0.2</span>
+          <span class="version-pill" id="versionPill">v1.0.3</span>
 
           <button class="btn-icon" id="refreshBtn" title="Refresh now" onclick="refreshSnapshot(true)">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -181,7 +190,7 @@
             </div>
             <div class="kpi-body">
               <div class="kpi-num" id="statConns">0</div>
-              <div class="kpi-label">Active sockets</div>
+              <div class="kpi-label" id="statThroughput">Active sockets</div>
             </div>
             <svg class="kpi-sparkline" id="totalSparkline" viewBox="0 0 88 26" preserveAspectRatio="none">
               <polyline fill="none" stroke="#3b82f6" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" points="0,20 14,17 28,19 42,10 56,14 70,7 88,12"></polyline>
@@ -258,7 +267,7 @@
             <div class="col-app">App</div>
             <div class="col-dir">Incoming</div>
             <div class="col-dir">Outgoing</div>
-            <div class="col-conn">Connections</div>
+            <div class="col-conn">Traffic &amp; Conns</div>
           </div>
           <div class="app-list" id="appList">
             <div class="empty-state">Loading installed software and running processes...</div>
@@ -363,7 +372,7 @@
           <div class="setting-row">
             <div>
               <div class="setting-title">Software Updates</div>
-              <div class="setting-sub">Current installed version: <strong id="settingsVersion">v1.0.2</strong></div>
+              <div class="setting-sub">Current installed version: <strong id="settingsVersion">v1.0.3</strong></div>
             </div>
             <button class="btn-ghost" onclick="openUpdateModal()">Check for Updates</button>
           </div>
@@ -376,7 +385,7 @@
           <div class="about-hero">
             <img src="logo.svg" class="about-logo" alt="TrafficPolice" />
             <div>
-              <div class="about-title">TrafficPolice <span class="version-pill" id="aboutVersion">v1.0.2</span></div>
+              <div class="about-title">TrafficPolice <span class="version-pill" id="aboutVersion">v1.0.3</span></div>
               <div class="about-author">Developed by <strong>Sarthak</strong></div>
             </div>
           </div>
@@ -395,7 +404,7 @@
       <div class="modal-header">
         <div>
           <div class="modal-title" id="updateModalTitle">Software Update</div>
-          <div class="modal-sub">Current version: <strong id="modalCurrentVersion">v1.0.2</strong></div>
+          <div class="modal-sub">Current version: <strong id="modalCurrentVersion">v1.0.3</strong></div>
         </div>
         <button class="btn-icon" onclick="closeUpdateModal()" aria-label="Close">✕</button>
       </div>

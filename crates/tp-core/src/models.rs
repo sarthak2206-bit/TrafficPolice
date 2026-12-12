@@ -55,7 +55,7 @@ pub struct ChildExecutable {
 }
 
 /// Logical software group (e.g. an installed suite or standalone app) containing one or more executables.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SoftwareGroup {
     pub id: String,
     pub name: String,
@@ -67,6 +67,10 @@ pub struct SoftwareGroup {
     pub collective_outbound: RuleAction,
     pub children: Vec<ChildExecutable>,
     pub active_connections_count: usize,
+    #[serde(default)]
+    pub bytes_total: u64,
+    #[serde(default)]
+    pub traffic_history_kbps: Vec<f64>,
 }
 
 /// Pending user decision prompt when an executable in `Ask` mode attempts a connection.
@@ -84,7 +88,7 @@ pub struct AskPrompt {
 }
 
 /// Full state snapshot consumed by the Tauri frontend.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DashboardSnapshot {
     pub is_elevated: bool,
     pub master_lockdown: bool,
@@ -96,6 +100,12 @@ pub struct DashboardSnapshot {
     pub groups: Vec<SoftwareGroup>,
     pub pending_asks: Vec<AskPrompt>,
     pub total_active_connections: usize,
+    #[serde(default)]
+    pub total_rx_kbps: f64,
+    #[serde(default)]
+    pub total_tx_kbps: f64,
+    #[serde(default)]
+    pub total_history_kbps: Vec<f64>,
 }
 
 /// Result of checking for a portable self-update.

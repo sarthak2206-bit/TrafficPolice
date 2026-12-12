@@ -10,11 +10,14 @@ use crate::discovery::{
     discover_software_groups, infer_category, normalize_path, stable_id, DiscoveredGroup,
 };
 use crate::firewall::{self, FirewallError};
+use crate::icons::IconCache;
 use crate::models::{
     AskPrompt, ChildExecutable, ConnectionInfo, DashboardSnapshot, Direction, RuleAction,
     SoftwareGroup, UpdateCheckResult,
 };
-use crate::net_monitor::{detect_proxies, get_active_connections, AskTracker};
+use crate::net_monitor::{
+    detect_proxies, get_active_connections, read_process_io_bytes, AskTracker, BandwidthTracker,
+};
 use crate::updater::{self, UpdaterError};
 
 #[derive(Debug, thiserror::Error)]
@@ -73,6 +76,7 @@ struct EngineState {
     last_groups: Vec<DiscoveredGroup>,
     pending_asks: Vec<AskPrompt>,
     ask_tracker: AskTracker,
+    bandwidth_tracker: BandwidthTracker,
 }
 
 /// Resolves the portable-first data directory:
@@ -121,6 +125,7 @@ pub fn resolve_effective_rules(
 /// Thread-safe core engine for TrafficPolice.
 pub struct TrafficPoliceEngine {
     state: Mutex<EngineState>,
+    icon_cache: Mutex<IconCache>,
 }
 
 impl TrafficPoliceEngine {
@@ -157,7 +162,9 @@ impl TrafficPoliceEngine {
                 last_groups: Vec::new(),
                 pending_asks: Vec::new(),
                 ask_tracker: AskTracker::new(),
+                bandwidth_tracker: BandwidthTracker::new(),
             }),
+            icon_cache: Mutex::new(IconCache::default()),
         })
     }
 
@@ -203,6 +210,19 @@ impl TrafficPoliceEngine {
 
         let mut state = self.state.lock().map_err(|_| TpError::LockPoisoned)?;
         state.last_groups = discovered.clone();
+
+        let (total_rx_kbps, total_tx_kbps, total_history_kbps, elapsed_secs) =
+            state.bandwidth_tracker.sample_system();
+
+        // Read per-PID I/O bytes once for all running PIDs in this snapshot.
+        let mut pid_bytes: HashMap<u32, u64> = HashMap::new();
+        for grp in &discovered {
+            for exe in &grp.executables {
+                for &pid in &exe.pids {
+                    pid_bytes.entry(pid).or_insert_with(|| read_process_io_bytes(pid).unwrap_or(0));
+                }
+            }
+        }
 
         // Build lookup map for AskTracker: norm_exe -> (exe_name, group_name, eff_in, eff_out)
         let mut exe_lookup: HashMap<String, (String, String, RuleAction, RuleAction)> =
@@ -259,6 +279,18 @@ impl TrafficPoliceEngine {
                         .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
                 });
 
+                let mut grp_bytes_total = 0u64;
+                for child in &children {
+                    for &pid in &child.pids {
+                        grp_bytes_total = grp_bytes_total
+                            .saturating_add(pid_bytes.get(&pid).copied().unwrap_or(0));
+                    }
+                }
+                let traffic_history_kbps =
+                    state
+                        .bandwidth_tracker
+                        .sample_group(&grp.id, grp_bytes_total, elapsed_secs);
+
                 SoftwareGroup {
                     id: grp.id,
                     name: grp.name,
@@ -269,6 +301,8 @@ impl TrafficPoliceEngine {
                     collective_outbound: grp_rule.outbound,
                     children,
                     active_connections_count,
+                    bytes_total: grp_bytes_total,
+                    traffic_history_kbps,
                 }
             })
             .collect();
@@ -314,6 +348,8 @@ impl TrafficPoliceEngine {
                     is_running: true,
                 }],
                 active_connections_count: count,
+                bytes_total: 0,
+                traffic_history_kbps: vec![0.0],
             });
         }
 
@@ -346,6 +382,9 @@ impl TrafficPoliceEngine {
             groups,
             pending_asks: state.pending_asks.clone(),
             total_active_connections: connections.len(),
+            total_rx_kbps,
+            total_tx_kbps,
+            total_history_kbps,
         })
     }
 
@@ -464,6 +503,21 @@ impl TrafficPoliceEngine {
         state.rules.autostart_preference = Some(enabled);
         Self::save_rules(&state)?;
         Ok(autostart::is_autostart_enabled())
+    }
+
+    /// Extracts and caches real Windows `.exe` icons as `data:image/bmp;base64,...` URLs.
+    pub fn get_exe_icons(&self, paths: Vec<String>) -> HashMap<String, String> {
+        let mut out = HashMap::new();
+        let Ok(mut cache) = self.icon_cache.lock() else {
+            return out;
+        };
+        for p in paths {
+            let norm = normalize_path(&p);
+            if let Some(url) = cache.get_or_extract(&norm, &p) {
+                out.insert(p, url);
+            }
+        }
+        out
     }
 
     /// Saves or clears the configured portable self-update source (local/UNC path or HTTP/HTTPS URL).
