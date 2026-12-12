@@ -10,13 +10,15 @@ mod platform {
     use windows::Win32::NetworkManagement::WindowsFilteringPlatform::{
         FwpmEngineClose0, FwpmEngineOpen0, FwpmFilterAdd0, FwpmFilterDeleteByKey0,
         FwpmFreeMemory0, FwpmGetAppIdFromFileName0, FwpmSubLayerAdd0,
-        FWPM_CONDITION_ALE_APP_ID, FWPM_CONDITION_DIRECTION, FWPM_FILTER0,
-        FWPM_FILTER_CONDITION0, FWPM_FILTER_FLAG_PERSISTENT, FWPM_LAYER_ALE_AUTH_CONNECT_V4,
+        FWPM_CONDITION_ALE_APP_ID, FWPM_CONDITION_DIRECTION, FWPM_CONDITION_IP_LOCAL_PORT,
+        FWPM_CONDITION_IP_PROTOCOL, FWPM_FILTER0, FWPM_FILTER_CONDITION0,
+        FWPM_FILTER_FLAG_PERSISTENT, FWPM_LAYER_ALE_AUTH_CONNECT_V4,
         FWPM_LAYER_ALE_AUTH_CONNECT_V6, FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4,
         FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V6, FWPM_LAYER_DATAGRAM_DATA_V4,
         FWPM_LAYER_DATAGRAM_DATA_V6, FWPM_SUBLAYER0, FWPM_SUBLAYER_FLAG_PERSISTENT,
         FWP_ACTION_BLOCK, FWP_BYTE_BLOB, FWP_CONDITION_VALUE0, FWP_DIRECTION_INBOUND,
-        FWP_DIRECTION_OUTBOUND, FWP_EMPTY, FWP_MATCH_EQUAL, FWP_UINT32, FWP_VALUE0,
+        FWP_DIRECTION_OUTBOUND, FWP_EMPTY, FWP_MATCH_EQUAL, FWP_UINT16, FWP_UINT32, FWP_UINT8,
+        FWP_VALUE0,
     };
     use windows::Win32::NetworkManagement::WindowsFirewall::{
         INetFwPolicy2, INetFwRule, NetFwPolicy2, NetFwRule, NET_FW_ACTION, NET_FW_ACTION_ALLOW,
@@ -178,6 +180,16 @@ pub fn apply_exe_rule(
     direction: Direction,
     action: RuleAction,
 ) -> Result<(), FirewallError> {
+    apply_exe_rule_with_ports(exe_path, direction, action, &[])
+}
+
+/// Applies (or removes) Windows Firewall + WFP ALE + WFP UDP-port Datagram filters.
+pub fn apply_exe_rule_with_ports(
+    exe_path: &str,
+    direction: Direction,
+    action: RuleAction,
+    udp_ports: &[u16],
+) -> Result<(), FirewallError> {
     let (_guard, policy) = open_policy()?;
     let name = rule_name_for_exe(exe_path, direction);
     let fw_action = match action {
@@ -186,11 +198,9 @@ pub fn apply_exe_rule(
     };
     upsert_rule(&policy, &name, Some(exe_path), direction, fw_action)?;
 
-    // Also enforce/clear kernel WFP filters (ALE + Datagram layers) so existing UDP/uTP flows
-    // (such as BitTorrent) are dropped immediately without waiting for sockets to close.
     match action {
-        RuleAction::Block | RuleAction::Ask => wfp_sync_exe_block(exe_path, direction, true),
-        RuleAction::Allow => wfp_sync_exe_block(exe_path, direction, false),
+        RuleAction::Block | RuleAction::Ask => wfp_sync_exe_block(exe_path, direction, true, udp_ports),
+        RuleAction::Allow => wfp_sync_exe_block(exe_path, direction, false, &[]),
     }
     Ok(())
 }
@@ -200,7 +210,7 @@ pub fn remove_exe_rule(exe_path: &str, direction: Direction) -> Result<(), Firew
     let (_guard, policy) = open_policy()?;
     let name = rule_name_for_exe(exe_path, direction);
     remove_rule_by_name(&policy, &name)?;
-    wfp_sync_exe_block(exe_path, direction, false);
+    wfp_sync_exe_block(exe_path, direction, false, &[]);
     Ok(())
 }
 
@@ -222,19 +232,18 @@ fn wfp_filter_guid(exe_path: &str, direction: Direction, slot: u8) -> GUID {
     GUID::from_u128(((h1 as u128) << 64) | (h2 as u128))
 }
 
-fn wfp_sync_exe_block(exe_path: &str, direction: Direction, block: bool) {
+fn wfp_sync_exe_block(exe_path: &str, direction: Direction, block: bool, udp_ports: &[u16]) {
     if exe_path.is_empty() || exe_path.starts_with("system://") {
         return;
     }
     unsafe {
         let mut engine = HANDLE::default();
-        // RPC_C_AUTHN_DEFAULT = u32::MAX
         if FwpmEngineOpen0(None, u32::MAX, None, None, &mut engine) != 0 || engine.is_invalid() {
             return;
         }
 
-        // Delete any prior filters for this (exe, direction) first so updates are idempotent.
-        for slot in 0u8..4 {
+        // Delete any prior ALE + UDP port filters for this (exe, direction) first.
+        for slot in 0u8..36 {
             let key = wfp_filter_guid(exe_path, direction, slot);
             let _ = FwpmFilterDeleteByKey0(engine, &key);
         }
@@ -290,21 +299,40 @@ fn wfp_sync_exe_block(exe_path: &str, direction: Direction, block: bool) {
                     let _ = FwpmFilterAdd0(engine, &filter, None, None);
                 }
 
-                // Datagram layers (v4 + v6) drop UDP/uTP packets immediately on already-open flows.
-                let dir_val = match direction {
-                    Direction::Outbound => FWP_DIRECTION_OUTBOUND.0 as u32,
-                    Direction::Inbound => FWP_DIRECTION_INBOUND.0 as u32,
-                };
-                let layers_dgram = [FWPM_LAYER_DATAGRAM_DATA_V4, FWPM_LAYER_DATAGRAM_DATA_V6];
-                for (idx, layer_key) in layers_dgram.into_iter().enumerate() {
+                FwpmFreeMemory0(&mut (app_id as *mut std::ffi::c_void));
+            }
+
+            // Drop packets on already-open UDP sockets (e.g. BitTorrent uTP) at Datagram layer
+            // using IP_PROTOCOL == 17 (UDP) + IP_LOCAL_PORT + DIRECTION.
+            let dir_val = match direction {
+                Direction::Outbound => FWP_DIRECTION_OUTBOUND.0 as u32,
+                Direction::Inbound => FWP_DIRECTION_INBOUND.0 as u32,
+            };
+            let mut filter_name: Vec<u16> = "TrafficPolice UDP Drop\0".encode_utf16().collect();
+            let mut slot = 4u8;
+            for &port in udp_ports.iter().take(16) {
+                for layer_key in [FWPM_LAYER_DATAGRAM_DATA_V4, FWPM_LAYER_DATAGRAM_DATA_V6] {
+                    if slot >= 36 {
+                        break;
+                    }
                     let mut conds = [
                         FWPM_FILTER_CONDITION0 {
-                            fieldKey: FWPM_CONDITION_ALE_APP_ID,
+                            fieldKey: FWPM_CONDITION_IP_PROTOCOL,
                             matchType: FWP_MATCH_EQUAL,
                             conditionValue: FWP_CONDITION_VALUE0 {
-                                r#type: windows::Win32::NetworkManagement::WindowsFilteringPlatform::FWP_BYTE_BLOB_TYPE,
+                                r#type: FWP_UINT8,
                                 Anonymous: windows::Win32::NetworkManagement::WindowsFilteringPlatform::FWP_CONDITION_VALUE0_0 {
-                                    byteBlob: app_id,
+                                    uint8: 17, // IPPROTO_UDP
+                                },
+                            },
+                        },
+                        FWPM_FILTER_CONDITION0 {
+                            fieldKey: FWPM_CONDITION_IP_LOCAL_PORT,
+                            matchType: FWP_MATCH_EQUAL,
+                            conditionValue: FWP_CONDITION_VALUE0 {
+                                r#type: FWP_UINT16,
+                                Anonymous: windows::Win32::NetworkManagement::WindowsFilteringPlatform::FWP_CONDITION_VALUE0_0 {
+                                    uint16: port,
                                 },
                             },
                         },
@@ -320,7 +348,7 @@ fn wfp_sync_exe_block(exe_path: &str, direction: Direction, block: bool) {
                         },
                     ];
                     let mut filter = FWPM_FILTER0::default();
-                    filter.filterKey = wfp_filter_guid(exe_path, direction, (idx + 2) as u8);
+                    filter.filterKey = wfp_filter_guid(exe_path, direction, slot);
                     filter.displayData.name = windows::core::PWSTR(filter_name.as_mut_ptr());
                     filter.layerKey = layer_key;
                     filter.subLayerKey = TP_SUBLAYER_GUID;
@@ -333,9 +361,8 @@ fn wfp_sync_exe_block(exe_path: &str, direction: Direction, block: bool) {
                     filter.filterCondition = conds.as_mut_ptr();
                     filter.action.r#type = FWP_ACTION_BLOCK;
                     let _ = FwpmFilterAdd0(engine, &filter, None, None);
+                    slot += 1;
                 }
-
-                FwpmFreeMemory0(&mut (app_id as *mut std::ffi::c_void));
             }
         }
 
@@ -463,6 +490,15 @@ mod platform {
         Ok(())
     }
 
+    pub fn apply_exe_rule_with_ports(
+        exe_path: &str,
+        direction: Direction,
+        action: RuleAction,
+        _udp_ports: &[u16],
+    ) -> Result<(), FirewallError> {
+        apply_exe_rule(exe_path, direction, action)
+    }
+
     pub fn remove_exe_rule(exe_path: &str, _direction: Direction) -> Result<(), FirewallError> {
         apply_exe_rule(exe_path, Direction::Inbound, RuleAction::Allow)
     }
@@ -494,5 +530,6 @@ mod platform {
 }
 
 pub use platform::{
-    apply_exe_rule, is_elevated, remove_exe_rule, set_master_lockdown, FirewallError,
+    apply_exe_rule, apply_exe_rule_with_ports, is_elevated, remove_exe_rule, set_master_lockdown,
+    FirewallError,
 };

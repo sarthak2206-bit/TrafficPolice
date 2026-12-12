@@ -18,7 +18,7 @@ use crate::models::{
     LiveTelemetry, RuleAction, SoftwareGroup, UpdateCheckResult,
 };
 use crate::net_monitor::{
-    detect_proxies, get_active_connections, read_process_io_bytes,
+    detect_proxies, get_active_connections, get_udp_local_ports_for_pids, read_process_io_bytes,
     terminate_all_external_connections, terminate_connections_for_pids, AskTracker,
     BandwidthTracker,
 };
@@ -615,9 +615,12 @@ impl TrafficPoliceEngine {
                         Direction::Inbound => eff_in,
                         Direction::Outbound => eff_out,
                     };
-                    firewall::apply_exe_rule(&exe.exe_path, direction, eff)?;
                     if eff == RuleAction::Block {
+                        let udp_ports = get_udp_local_ports_for_pids(&exe.pids);
+                        firewall::apply_exe_rule_with_ports(&exe.exe_path, direction, eff, &udp_ports)?;
                         pids_to_sever.extend_from_slice(&exe.pids);
+                    } else {
+                        firewall::apply_exe_rule(&exe.exe_path, direction, eff)?;
                     }
                 }
                 if !pids_to_sever.is_empty() {
@@ -669,7 +672,6 @@ impl TrafficPoliceEngine {
                 Direction::Inbound => eff_in,
                 Direction::Outbound => eff_out,
             };
-            firewall::apply_exe_rule(exe_path, direction, eff)?;
             if eff == RuleAction::Block {
                 let mut pids_to_sever = Vec::new();
                 for grp in &state.last_groups {
@@ -679,9 +681,13 @@ impl TrafficPoliceEngine {
                         }
                     }
                 }
+                let udp_ports = get_udp_local_ports_for_pids(&pids_to_sever);
+                firewall::apply_exe_rule_with_ports(exe_path, direction, eff, &udp_ports)?;
                 if !pids_to_sever.is_empty() {
                     let _ = terminate_connections_for_pids(&pids_to_sever);
                 }
+            } else {
+                firewall::apply_exe_rule(exe_path, direction, eff)?;
             }
         }
 

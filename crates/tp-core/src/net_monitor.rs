@@ -704,6 +704,40 @@ pub fn terminate_connections_for_pids(pids: &[u32]) -> usize {
     terminate_tcp_v4_where(|row| pid_set.contains(&row.dwOwningPid))
 }
 
+/// Returns unique non-system bound UDP local ports owned by the given PIDs (Win10/11).
+#[cfg(windows)]
+pub fn get_udp_local_ports_for_pids(pids: &[u32]) -> Vec<u16> {
+    if pids.is_empty() {
+        return Vec::new();
+    }
+    let pid_set: HashSet<u32> = pids.iter().copied().collect();
+    let mut pid_to_exe = HashMap::new();
+    for &p in pids {
+        pid_to_exe.insert(p, String::new());
+    }
+    let mut conns = Vec::new();
+    read_udp_v4(&pid_to_exe, &mut conns);
+    read_udp_v6(&pid_to_exe, &mut conns);
+
+    let mut ports = HashSet::new();
+    for c in conns {
+        if pid_set.contains(&c.pid) && c.local_port > 0 {
+            // Skip well-known shared system/discovery ports.
+            if !matches!(c.local_port, 53 | 67 | 68 | 123 | 137 | 138 | 1900 | 5353 | 5355) {
+                ports.insert(c.local_port);
+            }
+        }
+    }
+    let mut out: Vec<u16> = ports.into_iter().collect();
+    out.sort_unstable();
+    out
+}
+
+#[cfg(not(windows))]
+pub fn get_udp_local_ports_for_pids(_pids: &[u32]) -> Vec<u16> {
+    Vec::new()
+}
+
 /// Immediately severs all active external IPv4 TCP connections system-wide (for Master Lockdown).
 #[cfg(windows)]
 pub fn terminate_all_external_connections() -> usize {
