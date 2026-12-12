@@ -262,6 +262,11 @@ fn main() {
     tauri::Builder::default()
         .manage(AppState { engine })
         .setup(move |app| {
+            #[cfg(windows)]
+            unsafe {
+                use windows::Win32::UI::Shell::{SHChangeNotify, SHCNE_ASSOCCHANGED, SHCNF_IDLIST};
+                SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None);
+            }
             let app_icon = tauri::image::Image::from_bytes(include_bytes!("../icons/icon.png")).ok();
             setup_tray(app, app_icon.clone())?;
             if let Some(window) = app.get_webview_window("main") {

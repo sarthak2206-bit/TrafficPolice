@@ -264,10 +264,18 @@
         <!-- Expandable App Tree Table -->
         <section class="tree-panel">
           <div class="tree-header">
-            <div class="col-app">App</div>
-            <div class="col-dir">Incoming</div>
-            <div class="col-dir">Outgoing</div>
-            <div class="col-conn">Traffic &amp; Conns</div>
+            <button type="button" class="sort-header col-app" data-sort="app" onclick="setSort('app')">
+              <span>App</span><span class="sort-indicator" id="sortInd-app"></span>
+            </button>
+            <button type="button" class="sort-header col-dir" data-sort="incoming" onclick="setSort('incoming')">
+              <span>Incoming</span><span class="sort-indicator" id="sortInd-incoming"></span>
+            </button>
+            <button type="button" class="sort-header col-dir" data-sort="outgoing" onclick="setSort('outgoing')">
+              <span>Outgoing</span><span class="sort-indicator" id="sortInd-outgoing"></span>
+            </button>
+            <button type="button" class="sort-header col-conn is-sorted" data-sort="traffic" onclick="setSort('traffic')">
+              <span>Traffic &amp; Conns</span><span class="sort-indicator" id="sortInd-traffic">▼</span>
+            </button>
           </div>
           <div class="app-list" id="appList">
             <div class="empty-state">Loading installed software and running processes...</div>
@@ -422,6 +430,9 @@
       </div>
     </div>
   </div>
+
+  <!-- Custom Themed Rule Dropdown -->
+  <div class="rule-menu hidden" id="ruleDropdownMenu" role="listbox"></div>
 
   <!-- Toast feedback -->
   <div class="toast hidden" id="toast"></div>

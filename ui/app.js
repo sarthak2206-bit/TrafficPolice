@@ -2,9 +2,12 @@
 
 const state = {
   snapshot: null,
-  appVersion: '1.0.4',
+  appVersion: '1.0.5',
   activeTab: 'firewall',
   filter: 'all',
+  sortKey: 'traffic',
+  sortDir: 'desc',
+  openMenuContext: null,
   expandedGroups: new Set(),
   pollTimer: null,
   telemetryTimer: null,
@@ -662,6 +665,8 @@ function renderApps() {
     );
   });
 
+  groups = sortGroups(groups);
+
   if (!groups.length) {
     list.innerHTML = '<div class="empty-state">No matching software groups found.</div>';
     return;
@@ -669,6 +674,63 @@ function renderApps() {
 
   list.innerHTML = groups.map((g) => renderGroupRow(g)).join('');
   ensureIconsForGroups(groups);
+}
+
+function setSort(key) {
+  if (state.sortKey === key) {
+    state.sortDir = state.sortDir === 'asc' ? 'desc' : 'asc';
+  } else {
+    state.sortKey = key;
+    state.sortDir = key === 'app' ? 'asc' : 'desc';
+  }
+  updateSortHeaders();
+  renderApps();
+}
+
+function updateSortHeaders() {
+  const keys = ['app', 'incoming', 'outgoing', 'traffic'];
+  for (const k of keys) {
+    const btn = document.querySelector(`.sort-header[data-sort="${k}"]`);
+    const ind = document.getElementById(`sortInd-${k}`);
+    if (btn) btn.classList.toggle('is-sorted', state.sortKey === k);
+    if (ind) ind.textContent = state.sortKey === k ? (state.sortDir === 'asc' ? '▲' : '▼') : '';
+  }
+}
+
+function ruleRank(action) {
+  if (action === 'Block') return 0;
+  if (action === 'Ask') return 1;
+  return 2;
+}
+
+function groupCurrentKbps(g) {
+  const hist = g.traffic_history_kbps || [];
+  return hist.length ? Number(hist[hist.length - 1] || 0) : 0;
+}
+
+function sortGroups(groups) {
+  const dir = state.sortDir === 'asc' ? 1 : -1;
+  return [...groups].sort((a, b) => {
+    let cmp = 0;
+    if (state.sortKey === 'app') {
+      cmp = (a.name || '').localeCompare(b.name || '', undefined, { sensitivity: 'base' });
+    } else if (state.sortKey === 'incoming') {
+      cmp = ruleRank(a.collective_inbound) - ruleRank(b.collective_inbound);
+    } else if (state.sortKey === 'outgoing') {
+      cmp = ruleRank(a.collective_outbound) - ruleRank(b.collective_outbound);
+    } else {
+      const ka = groupCurrentKbps(a);
+      const kb = groupCurrentKbps(b);
+      if (ka !== kb) cmp = ka - kb;
+      else if ((a.active_connections_count || 0) !== (b.active_connections_count || 0)) {
+        cmp = (a.active_connections_count || 0) - (b.active_connections_count || 0);
+      } else {
+        cmp = Number(a.bytes_total || 0) - Number(b.bytes_total || 0);
+      }
+    }
+    if (cmp !== 0) return cmp * dir;
+    return (a.name || '').localeCompare(b.name || '', undefined, { sensitivity: 'base' });
+  });
 }
 
 async function ensureIconsForGroups(groups) {
@@ -807,19 +869,18 @@ function renderGroupRow(g) {
 }
 
 function renderGroupSelect(groupId, direction, activeAction) {
-  const actions = ['Allow', 'Ask', 'Block'];
   const isPending = state.pendingKeys.has(`group:${groupId}:${direction}`);
   const cls = `rule-${String(activeAction || 'Ask').toLowerCase()}`;
   return `
-    <select
-      class="rule-select ${cls} ${isPending ? 'is-pending' : ''}"
+    <button
+      type="button"
+      class="rule-pill-btn ${cls} ${isPending ? 'is-pending' : ''}"
       aria-label="${direction} rule"
-      onchange="setGroupRule('${escAttr(groupId)}', '${direction}', this.value)"
+      onclick="openRuleMenu(event, 'group', '${escAttr(groupId)}', '${direction}', '${escAttr(activeAction)}', '${escAttr(activeAction)}')"
     >
-      ${actions
-        .map((act) => `<option value="${act}" ${activeAction === act ? 'selected' : ''}>${act}</option>`)
-        .join('')}
-    </select>
+      <span class="rule-pill-main"><span class="rule-dot"></span><span>${esc(activeAction)}</span></span>
+      <svg class="rule-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"></polyline></svg>
+    </button>
   `;
 }
 
@@ -866,23 +927,106 @@ function renderChildSelect(exePath, direction, explicitRule, effectiveRule) {
   const isInherit = explicitRule === null || explicitRule === undefined;
   const isPending = state.pendingKeys.has(`exe:${exePath}:${direction}`);
   const currentVal = isInherit ? 'Inherit' : explicitRule;
+  const label = isInherit ? `Inherit (${effectiveRule})` : explicitRule;
   const cls = isInherit
-    ? `rule-${String(effectiveRule || 'Ask').toLowerCase()}`
+    ? `rule-inherit rule-${String(effectiveRule || 'Ask').toLowerCase()}`
     : `rule-${String(explicitRule).toLowerCase()}`;
 
   return `
-    <select
-      class="rule-select ${cls} ${isPending ? 'is-pending' : ''}"
+    <button
+      type="button"
+      class="rule-pill-btn ${cls} ${isPending ? 'is-pending' : ''}"
       aria-label="${direction} executable rule"
-      onchange="setExeRule('${escAttr(exePath)}', '${direction}', this.value === 'Inherit' ? null : this.value)"
+      onclick="openRuleMenu(event, 'exe', '${escAttr(exePath)}', '${direction}', '${escAttr(currentVal)}', '${escAttr(effectiveRule)}')"
     >
-      <option value="Inherit" ${currentVal === 'Inherit' ? 'selected' : ''}>Inherit (${esc(effectiveRule)})</option>
-      <option value="Allow" ${currentVal === 'Allow' ? 'selected' : ''}>Allow</option>
-      <option value="Ask" ${currentVal === 'Ask' ? 'selected' : ''}>Ask</option>
-      <option value="Block" ${currentVal === 'Block' ? 'selected' : ''}>Block</option>
-    </select>
+      <span class="rule-pill-main"><span class="rule-dot"></span><span>${esc(label)}</span></span>
+      <svg class="rule-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"></polyline></svg>
+    </button>
   `;
 }
+
+function openRuleMenu(event, kind, targetId, direction, currentVal, effectiveVal) {
+  event.stopPropagation();
+  const menu = document.getElementById('ruleDropdownMenu');
+  if (!menu) return;
+
+  if (
+    !menu.classList.contains('hidden') &&
+    state.openMenuContext &&
+    state.openMenuContext.kind === kind &&
+    state.openMenuContext.targetId === targetId &&
+    state.openMenuContext.direction === direction
+  ) {
+    closeRuleMenu();
+    return;
+  }
+
+  state.openMenuContext = { kind, targetId, direction };
+  const options =
+    kind === 'exe'
+      ? [
+          { val: 'Inherit', label: `Inherit (${effectiveVal})`, cls: 'opt-inherit' },
+          { val: 'Allow', label: 'Allow', cls: 'opt-allow' },
+          { val: 'Ask', label: 'Ask', cls: 'opt-ask' },
+          { val: 'Block', label: 'Block', cls: 'opt-block' },
+        ]
+      : [
+          { val: 'Allow', label: 'Allow', cls: 'opt-allow' },
+          { val: 'Ask', label: 'Ask', cls: 'opt-ask' },
+          { val: 'Block', label: 'Block', cls: 'opt-block' },
+        ];
+
+  menu.innerHTML = options
+    .map(
+      (opt) => `
+        <button
+          type="button"
+          class="rule-menu-item ${opt.cls} ${currentVal === opt.val ? 'is-active' : ''}"
+          onclick="selectRuleMenuOption('${escAttr(opt.val)}')"
+        >
+          <span class="rule-menu-item-left"><span class="rule-dot"></span><span>${esc(opt.label)}</span></span>
+          <span class="rule-menu-check">${currentVal === opt.val ? '✓' : ''}</span>
+        </button>
+      `
+    )
+    .join('');
+
+  menu.classList.remove('hidden');
+  const rect = event.currentTarget.getBoundingClientRect();
+  const menuRect = menu.getBoundingClientRect();
+  const top = rect.bottom + 6 + menuRect.height > window.innerHeight ? Math.max(8, rect.top - menuRect.height - 6) : rect.bottom + 6;
+  const left = Math.min(window.innerWidth - menuRect.width - 10, Math.max(8, rect.left + rect.width / 2 - menuRect.width / 2));
+  menu.style.top = `${top}px`;
+  menu.style.left = `${left}px`;
+}
+
+function closeRuleMenu() {
+  const menu = document.getElementById('ruleDropdownMenu');
+  if (menu) menu.classList.add('hidden');
+  state.openMenuContext = null;
+}
+
+function selectRuleMenuOption(val) {
+  const ctx = state.openMenuContext;
+  closeRuleMenu();
+  if (!ctx) return;
+  if (ctx.kind === 'group') {
+    setGroupRule(ctx.targetId, ctx.direction, val);
+  } else {
+    setExeRule(ctx.targetId, ctx.direction, val === 'Inherit' ? null : val);
+  }
+}
+
+document.addEventListener('click', (e) => {
+  const menu = document.getElementById('ruleDropdownMenu');
+  if (menu && !menu.classList.contains('hidden') && !menu.contains(e.target) && !e.target.closest('.rule-pill-btn')) {
+    closeRuleMenu();
+  }
+});
+
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') closeRuleMenu();
+});
 
 function renderNetwork() {
   const snap = state.snapshot;
