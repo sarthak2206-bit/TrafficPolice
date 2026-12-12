@@ -2,7 +2,7 @@
 
 var state = {
   snapshot: null,
-  appVersion: '1.0.6',
+  appVersion: '1.0.7',
   activeTab: 'firewall',
   filter: 'all',
   sortKey: 'traffic',
@@ -631,7 +631,7 @@ function renderApps() {
   const query = (document.getElementById('searchBox').value || '').trim().toLowerCase();
   const catFilter = (document.getElementById('categoryFilter') && document.getElementById('categoryFilter').value) || 'all';
 
-  const groups = (snap.groups || []).filter((g) => {
+  let groups = (snap.groups || []).filter((g) => {
     const children = g.children || [];
     const anyRunning = children.some((c) => c.is_running);
 
