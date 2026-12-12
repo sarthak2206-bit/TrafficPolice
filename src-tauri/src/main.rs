@@ -256,6 +256,13 @@ fn setup_tray(app: &tauri::App, app_icon: Option<tauri::image::Image<'static>>) 
 }
 
 fn main() {
+    #[cfg(windows)]
+    unsafe {
+        use windows::core::PCWSTR;
+        use windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
+        let app_id: Vec<u16> = "Sarthak.TrafficPolice.App\0".encode_utf16().collect();
+        let _ = SetCurrentProcessExplicitAppUserModelID(PCWSTR(app_id.as_ptr()));
+    }
     let start_minimized = std::env::args().any(|a| a == "--minimized");
     let engine = Arc::new(TrafficPoliceEngine::new().expect("Failed to initialize TrafficPoliceEngine"));
 
@@ -273,6 +280,39 @@ fn main() {
             if let Some(window) = app.get_webview_window("main") {
                 if let Some(icon) = app_icon {
                     let _ = window.set_icon(icon);
+                }
+                #[cfg(windows)]
+                if let Ok(hwnd) = window.hwnd() {
+                    unsafe {
+                        use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+                        use windows::Win32::UI::WindowsAndMessaging::{
+                            CreateIconFromResourceEx, SendMessageW, ICON_BIG, ICON_SMALL,
+                            LR_DEFAULTCOLOR, WM_SETICON,
+                        };
+                        let raw_hwnd = HWND(hwnd.0);
+                        let png_bytes = include_bytes!("../icons/icon.png");
+                        if let Ok(hicon) = CreateIconFromResourceEx(
+                            png_bytes,
+                            true,
+                            0x00030000,
+                            256,
+                            256,
+                            LR_DEFAULTCOLOR,
+                        ) {
+                            SendMessageW(
+                                raw_hwnd,
+                                WM_SETICON,
+                                WPARAM(ICON_BIG as usize),
+                                LPARAM(hicon.0 as isize),
+                            );
+                            SendMessageW(
+                                raw_hwnd,
+                                WM_SETICON,
+                                WPARAM(ICON_SMALL as usize),
+                                LPARAM(hicon.0 as isize),
+                            );
+                        }
+                    }
                 }
                 if !start_minimized {
                     let _ = window.show();
