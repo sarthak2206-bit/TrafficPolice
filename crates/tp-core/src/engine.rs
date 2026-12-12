@@ -308,10 +308,9 @@ impl TrafficPoliceEngine {
                             .saturating_add(pid_bytes.get(&pid).copied().unwrap_or(0));
                     }
                 }
-                let traffic_history_kbps =
-                    state
-                        .bandwidth_tracker
-                        .sample_group(&grp.id, grp_bytes_total, elapsed_secs);
+                let (bytes_total, traffic_history_kbps) = state
+                    .bandwidth_tracker
+                    .sample_group(&grp.id, grp_bytes_total, active_connections_count, elapsed_secs);
 
                 SoftwareGroup {
                     id: grp.id,
@@ -323,7 +322,7 @@ impl TrafficPoliceEngine {
                     collective_outbound: grp_rule.outbound,
                     children,
                     active_connections_count,
-                    bytes_total: grp_bytes_total,
+                    bytes_total,
                     traffic_history_kbps,
                 }
             })
@@ -470,10 +469,9 @@ impl TrafficPoliceEngine {
                 }
             }
 
-            let traffic_history_kbps =
-                state
-                    .bandwidth_tracker
-                    .sample_group(&grp.id, bytes_total, elapsed_secs);
+            let (net_bytes_total, traffic_history_kbps) = state
+                .bandwidth_tracker
+                .sample_group(&grp.id, bytes_total, active_connections_count, elapsed_secs);
             let current_kbps = traffic_history_kbps.last().copied().unwrap_or(0.0);
 
             groups.insert(
@@ -481,7 +479,7 @@ impl TrafficPoliceEngine {
                 GroupTelemetry {
                     active_connections_count,
                     running_count,
-                    bytes_total,
+                    bytes_total: net_bytes_total,
                     current_kbps,
                     traffic_history_kbps,
                 },

@@ -544,8 +544,10 @@ pub fn read_process_io_bytes(pid: u32) -> Option<u64> {
 pub struct BandwidthTracker {
     last_sample_time: Option<Instant>,
     last_sys_octets: Option<(u64, u64)>,
+    last_sys_delta_bytes: u64,
     total_history_kbps: Vec<f64>,
-    last_group_bytes: HashMap<String, u64>,
+    last_group_raw_io: HashMap<String, u64>,
+    group_net_bytes: HashMap<String, u64>,
     group_history_kbps: HashMap<String, Vec<f64>>,
 }
 
@@ -564,13 +566,15 @@ impl BandwidthTracker {
         self.last_sample_time = Some(now);
 
         let (mut rx_kbps, mut tx_kbps) = (0.0, 0.0);
+        self.last_sys_delta_bytes = 0;
         if let Some((cur_in, cur_out)) = read_system_if_octets() {
             if let Some((prev_in, prev_out)) = self.last_sys_octets {
                 if elapsed > 0.02 {
-                    let d_in = cur_in.saturating_sub(prev_in) as f64;
-                    let d_out = cur_out.saturating_sub(prev_out) as f64;
-                    rx_kbps = (d_in / elapsed / 1024.0).clamp(0.0, 10_000_000.0);
-                    tx_kbps = (d_out / elapsed / 1024.0).clamp(0.0, 10_000_000.0);
+                    let d_in = cur_in.saturating_sub(prev_in);
+                    let d_out = cur_out.saturating_sub(prev_out);
+                    self.last_sys_delta_bytes = d_in.saturating_add(d_out);
+                    rx_kbps = (d_in as f64 / elapsed / 1024.0).clamp(0.0, 10_000_000.0);
+                    tx_kbps = (d_out as f64 / elapsed / 1024.0).clamp(0.0, 10_000_000.0);
                 }
             }
             self.last_sys_octets = Some((cur_in, cur_out));
@@ -591,17 +595,38 @@ impl BandwidthTracker {
         )
     }
 
-    /// Samples throughput for a software group given its current cumulative bytes and elapsed seconds.
-    pub fn sample_group(&mut self, group_id: &str, current_bytes: u64, elapsed_secs: f64) -> Vec<f64> {
-        let mut kbps = 0.0;
-        if let Some(&prev_bytes) = self.last_group_bytes.get(group_id) {
-            if elapsed_secs > 0.02 && current_bytes >= prev_bytes {
-                let delta = (current_bytes - prev_bytes) as f64;
-                kbps = (delta / elapsed_secs / 1024.0).clamp(0.0, 10_000_000.0);
+    /// Samples strictly network-attributed throughput for a group, ignoring local disk I/O
+    /// when no network connections exist and clamping deltas to physical NIC throughput.
+    pub fn sample_group(
+        &mut self,
+        group_id: &str,
+        raw_io_bytes: u64,
+        active_conns: usize,
+        elapsed_secs: f64,
+    ) -> (u64, Vec<f64>) {
+        let mut net_delta: u64 = 0;
+        if active_conns > 0 {
+            if let Some(&prev_raw) = self.last_group_raw_io.get(group_id) {
+                if elapsed_secs > 0.02 && raw_io_bytes >= prev_raw {
+                    net_delta = (raw_io_bytes - prev_raw).min(self.last_sys_delta_bytes);
+                }
             }
         }
-        self.last_group_bytes
-            .insert(group_id.to_string(), current_bytes);
+        self.last_group_raw_io
+            .insert(group_id.to_string(), raw_io_bytes);
+
+        let total_net = self
+            .group_net_bytes
+            .entry(group_id.to_string())
+            .or_insert(0);
+        *total_net = total_net.saturating_add(net_delta);
+        let cumulative_net = *total_net;
+
+        let kbps = if elapsed_secs > 0.02 && net_delta > 0 {
+            (net_delta as f64 / elapsed_secs / 1024.0).clamp(0.0, 10_000_000.0)
+        } else {
+            0.0
+        };
 
         let hist = self
             .group_history_kbps
@@ -612,6 +637,6 @@ impl BandwidthTracker {
             let excess = hist.len() - 12;
             hist.drain(0..excess);
         }
-        hist.clone()
+        (cumulative_net, hist.clone())
     }
 }
