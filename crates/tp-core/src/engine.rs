@@ -68,8 +68,68 @@ pub struct PersistedRules {
     pub autostart_preference: Option<bool>,
     #[serde(default)]
     pub update_source: Option<String>,
+    #[serde(default)]
+    pub applied_policy_migrations: Vec<String>,
     pub group_rules: HashMap<String, RulePair>,
     pub exe_rules: HashMap<String, ExeOverridePair>,
+}
+
+const POLICY_BLOCK_RHINO_V109: &str = "policy_block_rhino_v1_0_9";
+
+/// Returns true if a discovered software group belongs to any version of Rhino (McNeel).
+pub fn is_rhino_group(grp: &DiscoveredGroup) -> bool {
+    let contains_rhino = |s: &str| s.to_lowercase().contains("rhino");
+    let contains_mcneel = |s: &str| s.to_lowercase().contains("mcneel");
+
+    if contains_rhino(&grp.name) {
+        return true;
+    }
+    if grp.publisher.as_deref().is_some_and(|p| contains_rhino(p) || contains_mcneel(p)) {
+        return true;
+    }
+    if grp.install_location.as_deref().is_some_and(contains_rhino) {
+        return true;
+    }
+    grp.executables
+        .iter()
+        .any(|e| contains_rhino(&e.name) || contains_rhino(&e.exe_path))
+}
+
+/// Applies one-time versioned policy migrations to discovered groups and returns any
+/// executable paths that were newly auto-blocked.
+pub fn apply_policy_migrations_to_groups(
+    rules: &mut PersistedRules,
+    groups: &[DiscoveredGroup],
+) -> Vec<String> {
+    if rules
+        .applied_policy_migrations
+        .iter()
+        .any(|m| m == POLICY_BLOCK_RHINO_V109)
+    {
+        return Vec::new();
+    }
+
+    let mut blocked_exes = Vec::new();
+    for grp in groups {
+        if is_rhino_group(grp) {
+            rules.group_rules.insert(
+                grp.id.clone(),
+                RulePair {
+                    inbound: RuleAction::Block,
+                    outbound: RuleAction::Block,
+                },
+            );
+            for exe in &grp.executables {
+                let norm = normalize_path(&exe.exe_path);
+                rules.exe_rules.remove(&norm);
+                blocked_exes.push(exe.exe_path.clone());
+            }
+        }
+    }
+    rules
+        .applied_policy_migrations
+        .push(POLICY_BLOCK_RHINO_V109.to_string());
+    blocked_exes
 }
 
 struct EngineState {
@@ -232,6 +292,20 @@ impl TrafficPoliceEngine {
 
         let mut state = self.state.lock().map_err(|_| TpError::LockPoisoned)?;
         state.last_groups = discovered.clone();
+
+        if !state
+            .rules
+            .applied_policy_migrations
+            .iter()
+            .any(|m| m == POLICY_BLOCK_RHINO_V109)
+        {
+            let newly_blocked = apply_policy_migrations_to_groups(&mut state.rules, &discovered);
+            let _ = Self::save_rules(&state);
+            for exe_path in newly_blocked {
+                let _ = firewall::apply_exe_rule(&exe_path, Direction::Inbound, RuleAction::Block);
+                let _ = firewall::apply_exe_rule(&exe_path, Direction::Outbound, RuleAction::Block);
+            }
+        }
 
         let (total_rx_kbps, total_tx_kbps, total_history_kbps, elapsed_secs) =
             state.bandwidth_tracker.sample_system();
@@ -922,5 +996,62 @@ mod tests {
 
         drop(state);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_rhino_policy_migration_blocks_once() {
+        let mut rules = PersistedRules::default();
+        let groups = vec![
+            DiscoveredGroup {
+                id: "grp_rhino8".to_string(),
+                name: "Rhino 8".to_string(),
+                publisher: Some("Robert McNeel & Associates".to_string()),
+                install_location: Some(r"C:\Program Files\Rhino 8".to_string()),
+                category: "Installed Apps".to_string(),
+                executables: vec![crate::discovery::DiscoveredExe {
+                    id: "exe_r8".to_string(),
+                    name: "Rhino.exe".to_string(),
+                    exe_path: r"C:\Program Files\Rhino 8\System\Rhino.exe".to_string(),
+                    pids: vec![],
+                }],
+            },
+            DiscoveredGroup {
+                id: "grp_brave".to_string(),
+                name: "Brave".to_string(),
+                publisher: Some("Brave Software".to_string()),
+                install_location: None,
+                category: "Browsers & Comms".to_string(),
+                executables: vec![],
+            },
+        ];
+
+        let blocked = apply_policy_migrations_to_groups(&mut rules, &groups);
+        assert_eq!(blocked.len(), 1);
+        assert_eq!(
+            rules.group_rules.get("grp_rhino8").copied(),
+            Some(RulePair {
+                inbound: RuleAction::Block,
+                outbound: RuleAction::Block,
+            })
+        );
+        assert!(!rules.group_rules.contains_key("grp_brave"));
+
+        // Second run is a no-op if the user later unblocks Rhino manually.
+        rules.group_rules.insert(
+            "grp_rhino8".to_string(),
+            RulePair {
+                inbound: RuleAction::Allow,
+                outbound: RuleAction::Allow,
+            },
+        );
+        let blocked_again = apply_policy_migrations_to_groups(&mut rules, &groups);
+        assert!(blocked_again.is_empty());
+        assert_eq!(
+            rules.group_rules.get("grp_rhino8").copied(),
+            Some(RulePair {
+                inbound: RuleAction::Allow,
+                outbound: RuleAction::Allow,
+            })
+        );
     }
 }
