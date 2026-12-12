@@ -33,6 +33,18 @@
       </nav>
 
       <div class="top-actions">
+        <div class="autostart-pill" id="autostartPill" title="Start TrafficPolice minimized in the System Tray when Windows boots">
+          <span class="autostart-title">Start with Windows</span>
+          <button
+            class="switch"
+            id="autostartSwitch"
+            role="switch"
+            aria-checked="false"
+            aria-label="Start with Windows"
+            onclick="toggleAutostart()"
+          ></button>
+        </div>
+
         <div class="lockdown-pill" id="lockdownPill" title="Immediately disable all incoming and outgoing traffic">
           <div class="lockdown-label-group">
             <span class="lockdown-title">Master Lockdown</span>
@@ -48,7 +60,7 @@
           ></button>
         </div>
 
-        <div class="version-pill" id="versionPill" title="Current version">v1.0.0</div>
+        <div class="version-pill" id="versionPill" title="Current version">v1.0.1</div>
         <button class="btn-ghost" id="updateBtn" onclick="openUpdateModal()" title="Check for updates &amp; configure update source">
           Check Update
         </button>
@@ -276,7 +288,7 @@
       <div class="modal-header">
         <div>
           <div class="modal-title" id="updateModalTitle">Software Update</div>
-          <div class="modal-sub">Current version: <strong id="modalCurrentVersion">v1.0.0</strong></div>
+          <div class="modal-sub">Current version: <strong id="modalCurrentVersion">v1.0.1</strong></div>
         </div>
         <button class="btn-icon" onclick="closeUpdateModal()" aria-label="Close">✕</button>
       </div>

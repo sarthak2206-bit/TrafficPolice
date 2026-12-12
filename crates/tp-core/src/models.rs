@@ -89,6 +89,8 @@ pub struct DashboardSnapshot {
     pub is_elevated: bool,
     pub master_lockdown: bool,
     #[serde(default)]
+    pub autostart_enabled: bool,
+    #[serde(default)]
     pub update_source: Option<String>,
     pub proxies: ProxyInfo,
     pub groups: Vec<SoftwareGroup>,

@@ -114,6 +114,14 @@ fn apply_self_update(
 }
 
 #[tauri::command]
+fn set_autostart(state: State<'_, AppState>, enabled: bool) -> Result<bool, String> {
+    state
+        .engine
+        .set_autostart(enabled)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn check_and_stage_update(state: State<'_, AppState>) -> Result<UpdateCheckResult, String> {
     state
         .engine
@@ -175,8 +183,8 @@ fn relaunch_as_admin(app: tauri::AppHandle) -> Result<(), String> {
 }
 
 fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
-    let show_item = MenuItem::with_id(app, "show", "Open TrafficPolice", true, None::<&str>)?;
-    let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+    let show_item = MenuItem::with_id(app, "show", "Show TrafficPolice", true, None::<&str>)?;
+    let quit_item = MenuItem::with_id(app, "quit", "Quit TrafficPolice", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&show_item, &quit_item])?;
 
     let mut builder = TrayIconBuilder::new()
@@ -218,13 +226,26 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
 }
 
 fn main() {
+    let start_minimized = std::env::args().any(|a| a == "--minimized");
     let engine = Arc::new(TrafficPoliceEngine::new().expect("Failed to initialize TrafficPoliceEngine"));
 
     tauri::Builder::default()
         .manage(AppState { engine })
-        .setup(|app| {
+        .setup(move |app| {
             setup_tray(app)?;
+            if !start_minimized {
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.show();
+                    let _ = window.set_focus();
+                }
+            }
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                let _ = window.hide();
+                api.prevent_close();
+            }
         })
         .invoke_handler(tauri::generate_handler![
             get_snapshot,
@@ -232,6 +253,7 @@ fn main() {
             set_exe_rule,
             resolve_ask,
             set_master_lockdown,
+            set_autostart,
             relaunch_as_admin,
             get_app_version,
             set_update_source,

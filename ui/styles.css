@@ -1195,3 +1195,28 @@ body.dark .switch {
   pointer-events: none;
   transition: opacity 0.12s ease;
 }
+
+/* Start with Windows Pill */
+.autostart-pill {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 11px;
+  border-radius: 10px;
+  background: var(--bg-card-solid);
+  border: 1px solid var(--border);
+}
+
+.autostart-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.switch.on-accent {
+  background: var(--allow);
+}
+
+.switch.on-accent::after {
+  transform: translateX(19px);
+}

@@ -5,6 +5,7 @@ use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 
+use crate::autostart;
 use crate::discovery::{
     discover_software_groups, infer_category, normalize_path, stable_id, DiscoveredGroup,
 };
@@ -22,6 +23,8 @@ pub enum TpError {
     Firewall(#[from] FirewallError),
     #[error("Updater error: {0}")]
     Updater(#[from] UpdaterError),
+    #[error("Auto-start error: {0}")]
+    Autostart(String),
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
     #[error("Serialization error: {0}")]
@@ -56,6 +59,8 @@ pub struct ExeOverridePair {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PersistedRules {
     pub master_lockdown: bool,
+    #[serde(default)]
+    pub autostart_preference: Option<bool>,
     #[serde(default)]
     pub update_source: Option<String>,
     pub group_rules: HashMap<String, RulePair>,
@@ -119,10 +124,19 @@ pub struct TrafficPoliceEngine {
 }
 
 impl TrafficPoliceEngine {
-    /// Creates a new engine using the portable-first data directory and cleans up any `.old` binary.
+    /// Creates a new engine using the portable-first data directory, cleans up `.old`,
+    /// and ensures Windows boot auto-start is enabled when preferred (default: true).
     pub fn new() -> Result<Self, TpError> {
         updater::cleanup_old_binary();
-        Self::with_data_dir(resolve_data_dir())
+        let engine = Self::with_data_dir(resolve_data_dir())?;
+        let should_autostart = {
+            let state = engine.state.lock().map_err(|_| TpError::LockPoisoned)?;
+            state.rules.autostart_preference.unwrap_or(true)
+        };
+        if should_autostart && !autostart::is_autostart_enabled() {
+            let _ = autostart::set_autostart(true);
+        }
+        Ok(engine)
     }
 
     /// Creates a new engine storing `rules.json` and `backup_policy.json` in `data_dir`.
@@ -326,6 +340,7 @@ impl TrafficPoliceEngine {
         Ok(DashboardSnapshot {
             is_elevated: elevated,
             master_lockdown: state.rules.master_lockdown,
+            autostart_enabled: autostart::is_autostart_enabled(),
             update_source: state.rules.update_source.clone(),
             proxies,
             groups,
@@ -440,6 +455,15 @@ impl TrafficPoliceEngine {
         state.rules.master_lockdown = enabled;
         Self::save_rules(&state)?;
         Ok(())
+    }
+
+    /// Enables or disables Windows boot auto-start (`--minimized`) and persists the preference.
+    pub fn set_autostart(&self, enabled: bool) -> Result<bool, TpError> {
+        autostart::set_autostart(enabled).map_err(TpError::Autostart)?;
+        let mut state = self.state.lock().map_err(|_| TpError::LockPoisoned)?;
+        state.rules.autostart_preference = Some(enabled);
+        Self::save_rules(&state)?;
+        Ok(autostart::is_autostart_enabled())
     }
 
     /// Saves or clears the configured portable self-update source (local/UNC path or HTTP/HTTPS URL).
@@ -700,6 +724,27 @@ mod tests {
         let check = updater::check_for_update(&fake_pe.to_string_lossy(), "0.1.0").unwrap();
         assert!(check.available);
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_autostart_preference_persistence() {
+        let dir = temp_test_dir("autostart_pref");
+        {
+            let engine = TrafficPoliceEngine::with_data_dir(dir.clone()).unwrap();
+            {
+                let mut state = engine.state.lock().unwrap();
+                assert_eq!(state.rules.autostart_preference, None);
+                state.rules.autostart_preference = Some(false);
+                TrafficPoliceEngine::save_rules(&state).unwrap();
+            }
+        }
+
+        let reloaded = TrafficPoliceEngine::with_data_dir(dir.clone()).unwrap();
+        let state = reloaded.state.lock().unwrap();
+        assert_eq!(state.rules.autostart_preference, Some(false));
+
+        drop(state);
         let _ = fs::remove_dir_all(&dir);
     }
 }

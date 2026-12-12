@@ -2,7 +2,7 @@
 
 const state = {
   snapshot: null,
-  appVersion: '1.0.0',
+  appVersion: '1.0.1',
   activeTab: 'apps',
   filter: 'all',
   expandedGroups: new Set(),
@@ -108,6 +108,44 @@ async function refreshSnapshot(manual = false) {
     if (manual) showToast(`Refresh failed: ${err}`);
   } finally {
     state.isPolling = false;
+  }
+}
+
+async function toggleAutostart() {
+  const current = Boolean(state.snapshot && state.snapshot.autostart_enabled);
+  await setAutostart(!current);
+}
+
+async function setAutostart(enabled) {
+  const key = 'autostart';
+  if (state.pendingKeys.has(key) || !state.snapshot) return;
+
+  const prevSnapshot = structuredClone(state.snapshot);
+  state.pendingKeys.add(key);
+  const myEpoch = ++state.mutationEpoch;
+
+  // Optimistic update
+  state.snapshot.autostart_enabled = enabled;
+  renderAll();
+
+  try {
+    const actual = await tauriInvoke('set_autostart', { enabled });
+    if (state.mutationEpoch === myEpoch) {
+      state.snapshot.autostart_enabled = Boolean(actual);
+      renderAll();
+    }
+    showToast(actual ? 'Start with Windows enabled' : 'Start with Windows disabled');
+  } catch (err) {
+    if (state.mutationEpoch === myEpoch) {
+      state.snapshot = prevSnapshot;
+      renderAll();
+    } else {
+      refreshSnapshot(true);
+    }
+    showToast(`Failed to update auto-start: ${err}`);
+  } finally {
+    state.pendingKeys.delete(key);
+    renderAll();
   }
 }
 
@@ -318,6 +356,16 @@ function renderAll() {
   // Elevation Banner
   const elevBanner = document.getElementById('elevationBanner');
   elevBanner.classList.toggle('hidden', Boolean(snap.is_elevated));
+
+  // Start with Windows
+  const autostartOn = Boolean(snap.autostart_enabled);
+  const autoPill = document.getElementById('autostartPill');
+  const autoSw = document.getElementById('autostartSwitch');
+  if (autoPill && autoSw) {
+    autoPill.classList.toggle('is-pending', state.pendingKeys.has('autostart'));
+    autoSw.classList.toggle('on-accent', autostartOn);
+    autoSw.setAttribute('aria-checked', String(autostartOn));
+  }
 
   // Master Lockdown
   const locked = Boolean(snap.master_lockdown);
@@ -841,14 +889,18 @@ function mockInvoke(cmd, args) {
     showToast('Relaunch as Admin is only available in the desktop app.');
     return null;
   }
-  if (cmd === 'get_app_version') return '1.0.0';
+  if (cmd === 'get_app_version') return '1.0.1';
+  if (cmd === 'set_autostart') {
+    mockState.autostart_enabled = Boolean(args.enabled);
+    return mockState.autostart_enabled;
+  }
   if (cmd === 'check_and_stage_update') {
     return {
-      current_version: '1.0.0',
+      current_version: '1.0.1',
       available: false,
       remote_version: null,
       source: '',
-      message: "You're up to date (v1.0.0)",
+      message: "You're up to date (v1.0.1)",
     };
   }
   if (cmd === 'restart_with_staged_update') {
