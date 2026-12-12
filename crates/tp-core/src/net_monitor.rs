@@ -14,8 +14,9 @@ use windows::core::PCWSTR;
 use windows::Win32::Foundation::{CloseHandle, ERROR_INSUFFICIENT_BUFFER, NO_ERROR};
 #[cfg(windows)]
 use windows::Win32::NetworkManagement::IpHelper::{
-    FreeMibTable, GetExtendedTcpTable, GetExtendedUdpTable, GetIfTable2, MIB_IF_TABLE2,
-    MIB_TCP6ROW_OWNER_PID, MIB_TCP6TABLE_OWNER_PID, MIB_TCPROW_OWNER_PID, MIB_TCPTABLE_OWNER_PID,
+    FreeMibTable, GetExtendedTcpTable, GetExtendedUdpTable, GetIfTable2, SetTcpEntry,
+    MIB_IF_TABLE2, MIB_TCP6ROW_OWNER_PID, MIB_TCP6TABLE_OWNER_PID, MIB_TCPROW_LH,
+    MIB_TCPROW_LH_0, MIB_TCPROW_OWNER_PID, MIB_TCPTABLE_OWNER_PID, MIB_TCP_STATE_DELETE_TCB,
     MIB_UDP6ROW_OWNER_PID, MIB_UDP6TABLE_OWNER_PID, MIB_UDPROW_OWNER_PID, MIB_UDPTABLE_OWNER_PID,
     TCP_TABLE_OWNER_PID_ALL, UDP_TABLE_OWNER_PID,
 };
@@ -690,6 +691,103 @@ pub fn read_system_if_octets() -> Option<(u64, u64)> {
 #[cfg(not(windows))]
 pub fn read_process_io_bytes(_pid: u32) -> Option<u64> {
     None
+}
+
+/// Immediately severs active external IPv4 TCP connections for the given PIDs (requires elevation).
+/// Skips loopback (`127.0.0.1`) and `LISTEN` sockets so local IPC is unaffected.
+#[cfg(windows)]
+pub fn terminate_connections_for_pids(pids: &[u32]) -> usize {
+    if pids.is_empty() {
+        return 0;
+    }
+    let pid_set: HashSet<u32> = pids.iter().copied().collect();
+    terminate_tcp_v4_where(|row| pid_set.contains(&row.dwOwningPid))
+}
+
+/// Immediately severs all active external IPv4 TCP connections system-wide (for Master Lockdown).
+#[cfg(windows)]
+pub fn terminate_all_external_connections() -> usize {
+    let self_pid = std::process::id();
+    terminate_tcp_v4_where(|row| row.dwOwningPid != self_pid)
+}
+
+#[cfg(windows)]
+fn terminate_tcp_v4_where<F>(predicate: F) -> usize
+where
+    F: Fn(&MIB_TCPROW_OWNER_PID) -> bool,
+{
+    let mut size: u32 = 0;
+    let _ = unsafe {
+        GetExtendedTcpTable(
+            None,
+            &mut size,
+            false,
+            AF_INET.0 as u32,
+            TCP_TABLE_OWNER_PID_ALL,
+            0,
+        )
+    };
+    if size == 0 {
+        return 0;
+    }
+    let mut buf = vec![0u8; size as usize];
+    let res = unsafe {
+        GetExtendedTcpTable(
+            Some(buf.as_mut_ptr() as *mut c_void),
+            &mut size,
+            false,
+            AF_INET.0 as u32,
+            TCP_TABLE_OWNER_PID_ALL,
+            0,
+        )
+    };
+    if res != NO_ERROR.0 {
+        return 0;
+    }
+
+    let table = unsafe { &*(buf.as_ptr() as *const MIB_TCPTABLE_OWNER_PID) };
+    let rows = unsafe { std::slice::from_raw_parts(table.table.as_ptr(), table.dwNumEntries as usize) };
+    let mut killed = 0usize;
+    for row in rows {
+        // Skip LISTEN (2) and pure loopback / unspecified remote addresses.
+        if row.dwState == 2 {
+            continue;
+        }
+        let remote_ip = Ipv4Addr::from(u32::from_be(row.dwRemoteAddr));
+        if remote_ip.is_loopback() || remote_ip.is_unspecified() {
+            continue;
+        }
+        if !predicate(row) {
+            continue;
+        }
+        let kill_row = MIB_TCPROW_LH {
+            Anonymous: MIB_TCPROW_LH_0 {
+                dwState: MIB_TCP_STATE_DELETE_TCB.0 as u32,
+            },
+            dwLocalAddr: row.dwLocalAddr,
+            dwLocalPort: row.dwLocalPort,
+            dwRemoteAddr: row.dwRemoteAddr,
+            dwRemotePort: row.dwRemotePort,
+        };
+        if unsafe { SetTcpEntry(&kill_row) } == NO_ERROR.0 {
+            killed += 1;
+        }
+    }
+    killed
+}
+
+#[cfg(not(windows))]
+pub fn terminate_connections_for_pids(_pids: &[u32]) -> usize {
+    let _ = Command::new("pfctl")
+        .args(["-a", "com.trafficpolice", "-F", "states"])
+        .output();
+    0
+}
+
+#[cfg(not(windows))]
+pub fn terminate_all_external_connections() -> usize {
+    let _ = Command::new("pfctl").args(["-k", "0.0.0.0/0"]).output();
+    0
 }
 
 /// Tracks system-wide and per-group network throughput (KB/s) and recent history.

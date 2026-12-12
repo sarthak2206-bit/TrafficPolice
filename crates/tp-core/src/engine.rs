@@ -18,7 +18,9 @@ use crate::models::{
     LiveTelemetry, RuleAction, SoftwareGroup, UpdateCheckResult,
 };
 use crate::net_monitor::{
-    detect_proxies, get_active_connections, read_process_io_bytes, AskTracker, BandwidthTracker,
+    detect_proxies, get_active_connections, read_process_io_bytes,
+    terminate_all_external_connections, terminate_connections_for_pids, AskTracker,
+    BandwidthTracker,
 };
 use crate::updater::{self, UpdaterError};
 
@@ -604,6 +606,7 @@ impl TrafficPoliceEngine {
         if elevated {
             if let Some(grp) = state.last_groups.iter().find(|g| g.id == group_id) {
                 let grp_rule = state.rules.group_rules.get(group_id).copied().unwrap_or_default();
+                let mut pids_to_sever = Vec::new();
                 for exe in &grp.executables {
                     let norm = normalize_path(&exe.exe_path);
                     let ov = state.rules.exe_rules.get(&norm).copied();
@@ -613,6 +616,12 @@ impl TrafficPoliceEngine {
                         Direction::Outbound => eff_out,
                     };
                     firewall::apply_exe_rule(&exe.exe_path, direction, eff)?;
+                    if eff == RuleAction::Block {
+                        pids_to_sever.extend_from_slice(&exe.pids);
+                    }
+                }
+                if !pids_to_sever.is_empty() {
+                    let _ = terminate_connections_for_pids(&pids_to_sever);
                 }
             }
         }
@@ -661,6 +670,19 @@ impl TrafficPoliceEngine {
                 Direction::Outbound => eff_out,
             };
             firewall::apply_exe_rule(exe_path, direction, eff)?;
+            if eff == RuleAction::Block {
+                let mut pids_to_sever = Vec::new();
+                for grp in &state.last_groups {
+                    for exe in &grp.executables {
+                        if normalize_path(&exe.exe_path) == norm {
+                            pids_to_sever.extend_from_slice(&exe.pids);
+                        }
+                    }
+                }
+                if !pids_to_sever.is_empty() {
+                    let _ = terminate_connections_for_pids(&pids_to_sever);
+                }
+            }
         }
 
         Ok(())
@@ -687,6 +709,9 @@ impl TrafficPoliceEngine {
     pub fn set_master_lockdown(&self, enabled: bool) -> Result<(), TpError> {
         let mut state = self.state.lock().map_err(|_| TpError::LockPoisoned)?;
         firewall::set_master_lockdown(enabled, &state.data_dir)?;
+        if enabled {
+            let _ = terminate_all_external_connections();
+        }
         state.rules.master_lockdown = enabled;
         Self::save_rules(&state)?;
         Ok(())

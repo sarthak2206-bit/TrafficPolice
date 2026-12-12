@@ -2,7 +2,7 @@
 
 var state = {
   snapshot: null,
-  appVersion: '1.2.0',
+  appVersion: '1.2.1',
   activeTab: 'firewall',
   filter: 'all',
   sortKey: 'traffic',
