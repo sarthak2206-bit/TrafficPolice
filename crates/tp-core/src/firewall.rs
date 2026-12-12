@@ -5,8 +5,19 @@ mod platform {
     use std::path::{Path, PathBuf};
 
     use serde::{Deserialize, Serialize};
-    use windows::core::{BSTR, HRESULT};
+    use windows::core::{BSTR, GUID, HRESULT, PCWSTR};
     use windows::Win32::Foundation::{CloseHandle, HANDLE, RPC_E_CHANGED_MODE, VARIANT_TRUE};
+    use windows::Win32::NetworkManagement::WindowsFilteringPlatform::{
+        FwpmEngineClose0, FwpmEngineOpen0, FwpmFilterAdd0, FwpmFilterDeleteByKey0,
+        FwpmFreeMemory0, FwpmGetAppIdFromFileName0, FwpmSubLayerAdd0,
+        FWPM_CONDITION_ALE_APP_ID, FWPM_CONDITION_DIRECTION, FWPM_FILTER0,
+        FWPM_FILTER_CONDITION0, FWPM_FILTER_FLAG_PERSISTENT, FWPM_LAYER_ALE_AUTH_CONNECT_V4,
+        FWPM_LAYER_ALE_AUTH_CONNECT_V6, FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4,
+        FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V6, FWPM_LAYER_DATAGRAM_DATA_V4,
+        FWPM_LAYER_DATAGRAM_DATA_V6, FWPM_SUBLAYER0, FWPM_SUBLAYER_FLAG_PERSISTENT,
+        FWP_ACTION_BLOCK, FWP_BYTE_BLOB, FWP_CONDITION_VALUE0, FWP_DIRECTION_INBOUND,
+        FWP_DIRECTION_OUTBOUND, FWP_EMPTY, FWP_MATCH_EQUAL, FWP_UINT32, FWP_VALUE0,
+    };
     use windows::Win32::NetworkManagement::WindowsFirewall::{
         INetFwPolicy2, INetFwRule, NetFwPolicy2, NetFwRule, NET_FW_ACTION, NET_FW_ACTION_ALLOW,
         NET_FW_ACTION_BLOCK, NET_FW_IP_PROTOCOL_ANY, NET_FW_PROFILE2_ALL,
@@ -160,8 +171,8 @@ fn upsert_rule(
     Ok(())
 }
 
-/// Applies (or removes) a Windows Firewall rule for a specific executable and direction.
-/// `Ask` defaults to blocking in Windows Firewall until the user explicitly approves `Allow`.
+/// Applies (or removes) a Windows Firewall + WFP filter for a specific executable and direction.
+/// `Ask` defaults to blocking until the user explicitly approves `Allow`.
 pub fn apply_exe_rule(
     exe_path: &str,
     direction: Direction,
@@ -173,14 +184,163 @@ pub fn apply_exe_rule(
         RuleAction::Allow => NET_FW_ACTION_ALLOW,
         RuleAction::Block | RuleAction::Ask => NET_FW_ACTION_BLOCK,
     };
-    upsert_rule(&policy, &name, Some(exe_path), direction, fw_action)
+    upsert_rule(&policy, &name, Some(exe_path), direction, fw_action)?;
+
+    // Also enforce/clear kernel WFP filters (ALE + Datagram layers) so existing UDP/uTP flows
+    // (such as BitTorrent) are dropped immediately without waiting for sockets to close.
+    match action {
+        RuleAction::Block | RuleAction::Ask => wfp_sync_exe_block(exe_path, direction, true),
+        RuleAction::Allow => wfp_sync_exe_block(exe_path, direction, false),
+    }
+    Ok(())
 }
 
-/// Removes any TrafficPolice Windows Firewall rule for the given executable and direction.
+/// Removes any TrafficPolice Windows Firewall + WFP rule for the given executable and direction.
 pub fn remove_exe_rule(exe_path: &str, direction: Direction) -> Result<(), FirewallError> {
     let (_guard, policy) = open_policy()?;
     let name = rule_name_for_exe(exe_path, direction);
-    remove_rule_by_name(&policy, &name)
+    remove_rule_by_name(&policy, &name)?;
+    wfp_sync_exe_block(exe_path, direction, false);
+    Ok(())
+}
+
+const TP_SUBLAYER_GUID: GUID = GUID::from_u128(0x7a9c4b10_52f3_4e81_9c2a_8f1d4e6b2001);
+
+fn wfp_filter_guid(exe_path: &str, direction: Direction, slot: u8) -> GUID {
+    let norm = normalize_path(exe_path);
+    let dir_tag = match direction {
+        Direction::Inbound => "in",
+        Direction::Outbound => "out",
+    };
+    let mut h1: u64 = 0xcbf29ce484222325;
+    let mut h2: u64 = 0x100000001b3;
+    for b in format!("{norm}|{dir_tag}|{slot}").as_bytes() {
+        h1 ^= *b as u64;
+        h1 = h1.wrapping_mul(0x100000001b3);
+        h2 = h2.wrapping_add(*b as u64).wrapping_mul(0x9e3779b97f4a7c15);
+    }
+    GUID::from_u128(((h1 as u128) << 64) | (h2 as u128))
+}
+
+fn wfp_sync_exe_block(exe_path: &str, direction: Direction, block: bool) {
+    if exe_path.is_empty() || exe_path.starts_with("system://") {
+        return;
+    }
+    unsafe {
+        let mut engine = HANDLE::default();
+        // RPC_C_AUTHN_DEFAULT = u32::MAX
+        if FwpmEngineOpen0(None, u32::MAX, None, None, &mut engine) != 0 || engine.is_invalid() {
+            return;
+        }
+
+        // Delete any prior filters for this (exe, direction) first so updates are idempotent.
+        for slot in 0u8..4 {
+            let key = wfp_filter_guid(exe_path, direction, slot);
+            let _ = FwpmFilterDeleteByKey0(engine, &key);
+        }
+
+        if block {
+            let mut sublayer_name: Vec<u16> = "TrafficPolice Sublayer\0".encode_utf16().collect();
+            let mut sublayer = FWPM_SUBLAYER0::default();
+            sublayer.subLayerKey = TP_SUBLAYER_GUID;
+            sublayer.displayData.name = windows::core::PWSTR(sublayer_name.as_mut_ptr());
+            sublayer.flags = FWPM_SUBLAYER_FLAG_PERSISTENT;
+            sublayer.weight = 0xFFFF;
+            let _ = FwpmSubLayerAdd0(engine, &sublayer, None);
+
+            let wpath: Vec<u16> = exe_path.encode_utf16().chain(std::iter::once(0)).collect();
+            let mut app_id: *mut FWP_BYTE_BLOB = std::ptr::null_mut();
+            if FwpmGetAppIdFromFileName0(PCWSTR(wpath.as_ptr()), &mut app_id) == 0
+                && !app_id.is_null()
+            {
+                let mut filter_name: Vec<u16> = "TrafficPolice Block\0".encode_utf16().collect();
+                let layers_ale = match direction {
+                    Direction::Outbound => [
+                        FWPM_LAYER_ALE_AUTH_CONNECT_V4,
+                        FWPM_LAYER_ALE_AUTH_CONNECT_V6,
+                    ],
+                    Direction::Inbound => [
+                        FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4,
+                        FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V6,
+                    ],
+                };
+                for (idx, layer_key) in layers_ale.into_iter().enumerate() {
+                    let mut cond = FWPM_FILTER_CONDITION0::default();
+                    cond.fieldKey = FWPM_CONDITION_ALE_APP_ID;
+                    cond.matchType = FWP_MATCH_EQUAL;
+                    cond.conditionValue = FWP_CONDITION_VALUE0 {
+                        r#type: windows::Win32::NetworkManagement::WindowsFilteringPlatform::FWP_BYTE_BLOB_TYPE,
+                        Anonymous: windows::Win32::NetworkManagement::WindowsFilteringPlatform::FWP_CONDITION_VALUE0_0 {
+                            byteBlob: app_id,
+                        },
+                    };
+                    let mut filter = FWPM_FILTER0::default();
+                    filter.filterKey = wfp_filter_guid(exe_path, direction, idx as u8);
+                    filter.displayData.name = windows::core::PWSTR(filter_name.as_mut_ptr());
+                    filter.layerKey = layer_key;
+                    filter.subLayerKey = TP_SUBLAYER_GUID;
+                    filter.flags = FWPM_FILTER_FLAG_PERSISTENT;
+                    filter.weight = FWP_VALUE0 {
+                        r#type: FWP_EMPTY,
+                        ..Default::default()
+                    };
+                    filter.numFilterConditions = 1;
+                    filter.filterCondition = &mut cond;
+                    filter.action.r#type = FWP_ACTION_BLOCK;
+                    let _ = FwpmFilterAdd0(engine, &filter, None, None);
+                }
+
+                // Datagram layers (v4 + v6) drop UDP/uTP packets immediately on already-open flows.
+                let dir_val = match direction {
+                    Direction::Outbound => FWP_DIRECTION_OUTBOUND.0 as u32,
+                    Direction::Inbound => FWP_DIRECTION_INBOUND.0 as u32,
+                };
+                let layers_dgram = [FWPM_LAYER_DATAGRAM_DATA_V4, FWPM_LAYER_DATAGRAM_DATA_V6];
+                for (idx, layer_key) in layers_dgram.into_iter().enumerate() {
+                    let mut conds = [
+                        FWPM_FILTER_CONDITION0 {
+                            fieldKey: FWPM_CONDITION_ALE_APP_ID,
+                            matchType: FWP_MATCH_EQUAL,
+                            conditionValue: FWP_CONDITION_VALUE0 {
+                                r#type: windows::Win32::NetworkManagement::WindowsFilteringPlatform::FWP_BYTE_BLOB_TYPE,
+                                Anonymous: windows::Win32::NetworkManagement::WindowsFilteringPlatform::FWP_CONDITION_VALUE0_0 {
+                                    byteBlob: app_id,
+                                },
+                            },
+                        },
+                        FWPM_FILTER_CONDITION0 {
+                            fieldKey: FWPM_CONDITION_DIRECTION,
+                            matchType: FWP_MATCH_EQUAL,
+                            conditionValue: FWP_CONDITION_VALUE0 {
+                                r#type: FWP_UINT32,
+                                Anonymous: windows::Win32::NetworkManagement::WindowsFilteringPlatform::FWP_CONDITION_VALUE0_0 {
+                                    uint32: dir_val,
+                                },
+                            },
+                        },
+                    ];
+                    let mut filter = FWPM_FILTER0::default();
+                    filter.filterKey = wfp_filter_guid(exe_path, direction, (idx + 2) as u8);
+                    filter.displayData.name = windows::core::PWSTR(filter_name.as_mut_ptr());
+                    filter.layerKey = layer_key;
+                    filter.subLayerKey = TP_SUBLAYER_GUID;
+                    filter.flags = FWPM_FILTER_FLAG_PERSISTENT;
+                    filter.weight = FWP_VALUE0 {
+                        r#type: FWP_EMPTY,
+                        ..Default::default()
+                    };
+                    filter.numFilterConditions = conds.len() as u32;
+                    filter.filterCondition = conds.as_mut_ptr();
+                    filter.action.r#type = FWP_ACTION_BLOCK;
+                    let _ = FwpmFilterAdd0(engine, &filter, None, None);
+                }
+
+                FwpmFreeMemory0(&mut (app_id as *mut std::ffi::c_void));
+            }
+        }
+
+        let _ = FwpmEngineClose0(engine);
+    }
 }
 
 fn backup_file_path(data_dir: &Path) -> PathBuf {
