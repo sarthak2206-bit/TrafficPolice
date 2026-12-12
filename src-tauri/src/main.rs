@@ -262,6 +262,13 @@ fn main() {
             check_and_stage_update,
             restart_with_staged_update
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running TrafficPolice");
+        .build(tauri::generate_context!())
+        .expect("error while building TrafficPolice")
+        .run(|_app_handle, event| {
+            if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
+                if code.is_none() {
+                    api.prevent_exit();
+                }
+            }
+        });
 }

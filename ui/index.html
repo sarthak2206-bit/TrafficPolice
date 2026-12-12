@@ -6,280 +6,387 @@
   <title>TrafficPolice</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
-<body>
-  <div class="app-shell">
-    <!-- Top Bar -->
-    <header class="topbar">
-      <div class="brand">
-        <div class="shield-badge" aria-hidden="true">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+<body class="dark">
+  <!-- Interactive Dot-Matrix Background Canvas -->
+  <canvas id="dotCanvas" aria-hidden="true"></canvas>
+
+  <div class="app-layout">
+    <!-- Left Sidebar -->
+    <aside class="sidebar">
+      <div class="sidebar-brand">
+        <img src="logo.svg" class="sidebar-logo" alt="TrafficPolice" />
+        <div class="sidebar-brand-text">
+          <div class="brand-name">TrafficPolice</div>
+        </div>
+      </div>
+
+      <nav class="sidebar-nav" role="tablist">
+        <button class="nav-item active" data-tab="permissions" onclick="switchTab('permissions')">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="3" width="7" height="7" rx="1"></rect>
+            <rect x="14" y="3" width="7" height="7" rx="1"></rect>
+            <rect x="3" y="14" width="7" height="7" rx="1"></rect>
+            <rect x="14" y="14" width="7" height="7" rx="1"></rect>
+          </svg>
+          <span>App permissions</span>
+        </button>
+
+        <button class="nav-item" data-tab="firewall" onclick="switchTab('firewall')">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
             <path d="M9 12l2 2 4-4"/>
           </svg>
-        </div>
-        <div>
-          <div class="brand-name">TrafficPolice</div>
-          <div class="brand-tag" id="brandTag">Mica Clarity • Windows Firewall • by Sarthak</div>
-        </div>
-      </div>
-
-      <nav class="nav-tabs" role="tablist">
-        <button class="nav-tab active" data-tab="apps" onclick="switchTab('apps')">
-          Apps &amp; Firewall
+          <span>Apps &amp; Firewall</span>
         </button>
-        <button class="nav-tab" data-tab="network" onclick="switchTab('network')">
-          Proxies &amp; Networks <span class="tab-badge" id="connBadge">0</span>
+
+        <button class="nav-item" data-tab="network" onclick="switchTab('network')">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="5" r="2.5"></circle>
+            <circle cx="5" cy="19" r="2.5"></circle>
+            <circle cx="19" cy="19" r="2.5"></circle>
+            <line x1="10.7" y1="7.2" x2="6.3" y2="16.8"></line>
+            <line x1="13.3" y1="7.2" x2="17.7" y2="16.8"></line>
+          </svg>
+          <span>Proxies &amp; Networks</span>
+          <span class="nav-badge" id="connBadge">0</span>
+        </button>
+
+        <button class="nav-item" data-tab="settings" onclick="switchTab('settings')">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3"></circle>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+          </svg>
+          <span>Settings</span>
+        </button>
+
+        <button class="nav-item" data-tab="about" onclick="switchTab('about')">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="10"></circle>
+            <line x1="12" y1="16" x2="12" y2="12"></line>
+            <line x1="12" y1="8" x2="12.01" y2="8"></line>
+          </svg>
+          <span>About</span>
         </button>
       </nav>
+    </aside>
 
-      <div class="top-actions">
-        <div class="autostart-pill" id="autostartPill" title="Start TrafficPolice minimized in the System Tray when Windows boots">
-          <span class="autostart-title">Start with Windows</span>
-          <button
-            class="switch"
-            id="autostartSwitch"
-            role="switch"
-            aria-checked="false"
-            aria-label="Start with Windows"
-            onclick="toggleAutostart()"
-          ></button>
+    <!-- Main Workspace -->
+    <div class="main-wrap">
+      <!-- Top Header -->
+      <header class="main-header">
+        <div class="header-titles">
+          <h1 class="page-title" id="pageTitle">App permissions</h1>
+          <p class="page-sub" id="pageSubtitle">Control per-app Windows Firewall rules and network permissions.</p>
         </div>
 
-        <div class="lockdown-pill" id="lockdownPill" title="Immediately disable all incoming and outgoing traffic">
-          <div class="lockdown-label-group">
-            <span class="lockdown-title">Master Lockdown</span>
-            <span class="lockdown-state" id="lockdownStateText">Off</span>
+        <div class="header-actions">
+          <div class="fw-status-pill" id="firewallStatusPill">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+              <path d="M9 12l2 2 4-4"/>
+            </svg>
+            <span id="firewallStatusText">Firewall: Active</span>
           </div>
-          <button
-            class="switch"
-            id="masterLockdownSwitch"
-            role="switch"
-            aria-checked="false"
-            aria-label="Master Lockdown"
-            onclick="toggleMasterLockdown()"
-          ></button>
+
+          <span class="version-pill" id="versionPill">v1.0.2</span>
+
+          <button class="btn-icon" id="refreshBtn" title="Refresh now" onclick="refreshSnapshot(true)">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="23 4 23 10 17 10"></polyline>
+              <polyline points="1 20 1 14 7 14"></polyline>
+              <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
+            </svg>
+          </button>
+
+          <button class="btn-ghost" id="updateBtn" onclick="openUpdateModal()">Check Update</button>
+
+          <button class="btn-ghost" id="themeToggleBtn" onclick="toggleTheme()" title="Toggle Dark / Light theme">
+            <span id="themeIcon">🌙</span>
+            <span id="themeLabel">Dark</span>
+          </button>
         </div>
+      </header>
 
-        <div class="version-pill" id="versionPill" title="Current version">v1.0.1</div>
-        <button class="btn-ghost" id="updateBtn" onclick="openUpdateModal()" title="Check for updates &amp; configure update source">
-          Check Update
-        </button>
-
-        <button class="btn-icon" id="refreshBtn" title="Refresh now" onclick="refreshSnapshot(true)">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <polyline points="23 4 23 10 17 10"></polyline>
-            <polyline points="1 20 1 14 7 14"></polyline>
-            <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
-          </svg>
-        </button>
-
-        <button class="btn-ghost" id="themeToggleBtn" onclick="toggleTheme()" title="Toggle Light / Dark theme">
-          <span id="themeIcon">🌙</span>
-          <span id="themeLabel">Dark</span>
-        </button>
-      </div>
-    </header>
-
-    <!-- Elevation Banner -->
-    <div class="banner banner-elevation hidden" id="elevationBanner">
-      <div class="banner-left">
-        <span class="banner-dot dot-amber"></span>
-        <div>
-          <strong>Administrator Privileges Required:</strong>
-          <span>Running in read-only mode. Relaunch as Administrator to enforce Windows Firewall rules and Master Lockdown.</span>
+      <!-- Elevation Banner -->
+      <div class="banner banner-elevation hidden" id="elevationBanner">
+        <div class="banner-left">
+          <span class="banner-dot dot-amber"></span>
+          <div>
+            <strong>Administrator Privileges Required:</strong>
+            <span>Running in read-only mode. Relaunch as Administrator to enforce Windows Firewall rules and Master Lockdown.</span>
+          </div>
         </div>
+        <button class="btn-admin" onclick="relaunchAsAdmin()">Relaunch as Administrator</button>
       </div>
-      <button class="btn-admin" onclick="relaunchAsAdmin()">Relaunch as Administrator</button>
-    </div>
 
-    <!-- Master Lockdown Active Banner -->
-    <div class="banner banner-lockdown hidden" id="lockdownBanner">
-      <div class="banner-left">
-        <span class="banner-dot dot-red pulse"></span>
-        <div>
-          <strong>MASTER LOCKDOWN ACTIVE:</strong>
-          <span>All incoming and outgoing network traffic is currently blocked across all apps.</span>
+      <!-- Master Lockdown Active Banner -->
+      <div class="banner banner-lockdown hidden" id="lockdownBanner">
+        <div class="banner-left">
+          <span class="banner-dot dot-red pulse"></span>
+          <div>
+            <strong>MASTER LOCKDOWN ACTIVE:</strong>
+            <span>All incoming and outgoing network traffic is currently blocked across all apps.</span>
+          </div>
         </div>
+        <button class="btn-unlock" onclick="setMasterLockdown(false)">Disable Lockdown</button>
       </div>
-      <button class="btn-unlock" onclick="setMasterLockdown(false)">Disable Lockdown</button>
-    </div>
 
-    <!-- Ask-to-Allow Prompt Queue -->
-    <section class="ask-queue hidden" id="askQueueSection">
-      <div class="ask-queue-header">
-        <span class="ask-queue-title">
-          <span class="banner-dot dot-amber pulse"></span>
-          Pending Connection Requests (<span id="askCount">0</span>)
-        </span>
-        <span class="ask-queue-sub">Apps in Ask mode are waiting for your decision</span>
-      </div>
-      <div class="ask-cards" id="askCards"></div>
-    </section>
+      <!-- Ask-to-Allow Prompt Queue -->
+      <section class="ask-queue hidden" id="askQueueSection">
+        <div class="ask-queue-header">
+          <span class="ask-queue-title">
+            <span class="banner-dot dot-amber pulse"></span>
+            Pending Connection Requests (<span id="askCount">0</span>)
+          </span>
+          <span class="ask-queue-sub">Apps in Ask mode are waiting for your decision</span>
+        </div>
+        <div class="ask-cards" id="askCards"></div>
+      </section>
 
-    <!-- View 1: Apps & Firewall -->
-    <main class="view-container" id="viewApps">
-      <div class="grid">
-        <section class="panel">
-          <div class="panel-header">
-            <div>
-              <div class="panel-title">Software &amp; App Permissions</div>
-              <div class="panel-sub">Expand any software group to control individual executables independently</div>
+      <!-- View: App permissions & Apps & Firewall -->
+      <main class="view-container" id="viewApps">
+        <!-- 4 KPI Cards -->
+        <section class="kpi-strip">
+          <div class="kpi-card">
+            <div class="kpi-icon">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <polygon points="12 2 2 7 12 12 22 7 12 2"></polygon>
+                <polyline points="2 17 12 22 22 17"></polyline>
+                <polyline points="2 12 12 17 22 12"></polyline>
+              </svg>
             </div>
-            <div class="panel-controls">
-              <select class="category-select" id="categoryFilter" onchange="renderApps()" title="Filter by category">
-                <option value="all">All Categories</option>
-              </select>
-              <div class="filter-pills" id="filterPills">
-                <button class="filter-pill active" data-filter="all" onclick="setFilter('all')">All</button>
-                <button class="filter-pill" data-filter="running" onclick="setFilter('running')">Running</button>
-                <button class="filter-pill" data-filter="ask" onclick="setFilter('ask')">Ask</button>
-                <button class="filter-pill" data-filter="blocked" onclick="setFilter('blocked')">Blocked</button>
-              </div>
-              <input
-                class="search-input"
-                id="searchBox"
-                type="search"
-                placeholder="Search apps or .exe..."
-                oninput="renderApps()"
-              />
+            <div class="kpi-body">
+              <div class="kpi-num" id="statGroups">0</div>
+              <div class="kpi-label">App groups</div>
             </div>
           </div>
 
+          <div class="kpi-card">
+            <div class="kpi-icon">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <polygon points="5 3 19 12 5 21 5 3"></polygon>
+              </svg>
+            </div>
+            <div class="kpi-body">
+              <div class="kpi-num" id="statRunning">0</div>
+              <div class="kpi-label">Running</div>
+            </div>
+          </div>
+
+          <div class="kpi-card kpi-card-wide">
+            <div class="kpi-icon">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline>
+              </svg>
+            </div>
+            <div class="kpi-body">
+              <div class="kpi-num" id="statConns">0</div>
+              <div class="kpi-label">Active sockets</div>
+            </div>
+            <svg class="kpi-sparkline" id="totalSparkline" viewBox="0 0 88 26" preserveAspectRatio="none">
+              <polyline fill="none" stroke="#3b82f6" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" points="0,20 14,17 28,19 42,10 56,14 70,7 88,12"></polyline>
+            </svg>
+          </div>
+
+          <div class="kpi-card">
+            <div class="kpi-icon">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="10"></circle>
+                <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"></path>
+                <line x1="12" y1="17" x2="12.01" y2="17"></line>
+              </svg>
+            </div>
+            <div class="kpi-body">
+              <div class="kpi-num" id="statAsks">0</div>
+              <div class="kpi-label">Pending asks</div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Action / Filter Toolbar -->
+        <section class="toolbar-strip">
+          <div class="lockdown-pill" id="lockdownPill" title="Immediately disable all incoming and outgoing traffic">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+              <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+            </svg>
+            <div class="lockdown-label-group">
+              <span class="lockdown-title">Master Lockdown</span>
+              <span class="lockdown-state" id="lockdownStateText">OFF</span>
+            </div>
+            <button
+              class="switch"
+              id="masterLockdownSwitch"
+              role="switch"
+              aria-checked="false"
+              aria-label="Master Lockdown"
+              onclick="toggleMasterLockdown()"
+            ></button>
+          </div>
+
+          <div class="toolbar-divider"></div>
+
+          <select class="category-select" id="categoryFilter" onchange="renderApps()" title="Filter by category">
+            <option value="all">All Categories</option>
+          </select>
+
+          <div class="filter-pills" id="filterPills">
+            <button class="filter-pill active" data-filter="all" onclick="setFilter('all')">All</button>
+            <button class="filter-pill" data-filter="running" onclick="setFilter('running')">Running</button>
+            <button class="filter-pill" data-filter="ask" onclick="setFilter('ask')">Ask</button>
+            <button class="filter-pill" data-filter="blocked" onclick="setFilter('blocked')">Blocked</button>
+          </div>
+
+          <div class="search-wrap">
+            <svg class="search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="11" cy="11" r="8"></circle>
+              <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+            </svg>
+            <input
+              class="search-input"
+              id="searchBox"
+              type="search"
+              placeholder="Search apps or .exe..."
+              oninput="renderApps()"
+            />
+          </div>
+        </section>
+
+        <!-- Expandable App Tree Table -->
+        <section class="tree-panel">
+          <div class="tree-header">
+            <div class="col-app">App</div>
+            <div class="col-dir">Incoming</div>
+            <div class="col-dir">Outgoing</div>
+            <div class="col-conn">Connections</div>
+          </div>
           <div class="app-list" id="appList">
             <div class="empty-state">Loading installed software and running processes...</div>
           </div>
         </section>
+      </main>
 
-        <!-- Right Side Shield Panel -->
-        <aside class="panel shield-card">
-          <div class="status-hero" id="statusHero">
-            <div class="hero-badge" id="heroBadge">SHIELD ACTIVE</div>
-            <div class="hero-title" id="heroTitle">TrafficPolice Guard</div>
-            <div class="hero-sub" id="heroSub">
-              Monitoring incoming and outgoing traffic per application.
+      <!-- View: Proxies & Networks -->
+      <main class="view-container hidden" id="viewNetwork">
+        <div class="network-stack">
+          <section class="panel">
+            <div class="panel-header">
+              <div>
+                <div class="panel-title">Detected Proxy Configuration</div>
+                <div class="panel-sub">Windows Internet Settings, WinHTTP, and environment proxy variables</div>
+              </div>
             </div>
-          </div>
+            <div class="proxy-grid" id="proxyGrid">
+              <div class="proxy-card">
+                <div class="proxy-card-label">Windows System Proxy</div>
+                <div class="proxy-card-value" id="proxySystemStatus">—</div>
+                <div class="proxy-card-meta" id="proxySystemServer"></div>
+                <div class="proxy-card-meta" id="proxySystemBypass"></div>
+              </div>
+              <div class="proxy-card">
+                <div class="proxy-card-label">WinHTTP Proxy</div>
+                <div class="proxy-card-value" id="proxyWinHttp">—</div>
+                <div class="proxy-card-meta">Service-level HTTP proxy (netsh winhttp)</div>
+              </div>
+              <div class="proxy-card">
+                <div class="proxy-card-label">Environment Variables</div>
+                <div class="proxy-card-value" id="proxyEnvCount">None detected</div>
+                <div class="proxy-card-meta" id="proxyEnvList">HTTP_PROXY / HTTPS_PROXY / ALL_PROXY</div>
+              </div>
+            </div>
+          </section>
 
-          <div class="stat-row">
-            <div class="stat-box">
-              <div class="stat-label">Software Groups</div>
-              <div class="stat-num" id="statGroups">0</div>
+          <section class="panel">
+            <div class="panel-header">
+              <div>
+                <div class="panel-title">Active Network Connections</div>
+                <div class="panel-sub">Live TCP &amp; UDP endpoints mapped to applications and executables</div>
+              </div>
+              <div class="panel-controls">
+                <input
+                  class="search-input"
+                  id="netSearchBox"
+                  type="search"
+                  placeholder="Filter by app, IP, port, TCP/UDP..."
+                  oninput="renderNetwork()"
+                />
+              </div>
             </div>
-            <div class="stat-box">
-              <div class="stat-label">Running Apps</div>
-              <div class="stat-num" id="statRunning">0</div>
-            </div>
-            <div class="stat-box">
-              <div class="stat-label">Active Sockets</div>
-              <div class="stat-num" id="statConns">0</div>
-            </div>
-            <div class="stat-box">
-              <div class="stat-label">Pending Asks</div>
-              <div class="stat-num" id="statAsks">0</div>
-            </div>
-          </div>
 
-          <div class="proxy-mini-card">
-            <div class="proxy-mini-header">
-              <span class="qt-title">System Proxy</span>
-              <span class="status-pill" id="miniProxyBadge">Checking...</span>
+            <div class="table-wrap">
+              <table class="net-table">
+                <thead>
+                  <tr>
+                    <th>Application / Executable</th>
+                    <th>PID</th>
+                    <th>Protocol</th>
+                    <th>Local Endpoint</th>
+                    <th>Remote Endpoint</th>
+                    <th>State</th>
+                  </tr>
+                </thead>
+                <tbody id="netTableBody">
+                  <tr><td colspan="6" class="empty-cell">No active connections detected.</td></tr>
+                </tbody>
+              </table>
             </div>
-            <div class="qt-sub" id="miniProxyDetail">Inspecting Windows &amp; WinHTTP settings</div>
-            <button class="btn-link" onclick="switchTab('network')">View Proxies &amp; Networks &rarr;</button>
-          </div>
+          </section>
+        </div>
+      </main>
 
-          <div class="legend-card">
-            <div class="legend-title">Rule Modes</div>
-            <div class="legend-item">
-              <span class="legend-chip chip-allow">Allow</span>
-              <span>Traffic permitted</span>
-            </div>
-            <div class="legend-item">
-              <span class="legend-chip chip-block">Block</span>
-              <span>Traffic dropped</span>
-            </div>
-            <div class="legend-item">
-              <span class="legend-chip chip-ask">Ask</span>
-              <span>Prompt on new connection</span>
-            </div>
-            <div class="legend-item">
-              <span class="legend-chip chip-inherit">Inherit</span>
-              <span>Child follows parent group</span>
-            </div>
-          </div>
-        </aside>
-      </div>
-    </main>
-
-    <!-- View 2: Proxies & Networks -->
-    <main class="view-container hidden" id="viewNetwork">
-      <div class="network-stack">
-        <!-- Proxy Configuration Panel -->
-        <section class="panel">
-          <div class="panel-header">
+      <!-- View: Settings -->
+      <main class="view-container hidden" id="viewSettings">
+        <section class="panel settings-panel">
+          <div class="setting-row">
             <div>
-              <div class="panel-title">Detected Proxy Configuration</div>
-              <div class="panel-sub">Windows Internet Settings, WinHTTP, and environment proxy variables</div>
+              <div class="setting-title">Start with Windows</div>
+              <div class="setting-sub">Launch TrafficPolice minimized to the System Tray automatically when Windows boots.</div>
             </div>
+            <button
+              class="switch"
+              id="autostartSwitch"
+              role="switch"
+              aria-checked="false"
+              aria-label="Start with Windows"
+              onclick="toggleAutostart()"
+            ></button>
           </div>
-          <div class="proxy-grid" id="proxyGrid">
-            <div class="proxy-card">
-              <div class="proxy-card-label">Windows System Proxy</div>
-              <div class="proxy-card-value" id="proxySystemStatus">—</div>
-              <div class="proxy-card-meta" id="proxySystemServer"></div>
-              <div class="proxy-card-meta" id="proxySystemBypass"></div>
+
+          <div class="setting-row">
+            <div>
+              <div class="setting-title">Appearance</div>
+              <div class="setting-sub">Switch between Dark (Obsidian Dot-Matrix) and Light (Mica Clarity) themes.</div>
             </div>
-            <div class="proxy-card">
-              <div class="proxy-card-label">WinHTTP Proxy</div>
-              <div class="proxy-card-value" id="proxyWinHttp">—</div>
-              <div class="proxy-card-meta">Service-level HTTP proxy (netsh winhttp)</div>
+            <button class="btn-ghost" onclick="toggleTheme()" id="settingsThemeBtn">Switch Theme</button>
+          </div>
+
+          <div class="setting-row">
+            <div>
+              <div class="setting-title">Software Updates</div>
+              <div class="setting-sub">Current installed version: <strong id="settingsVersion">v1.0.2</strong></div>
             </div>
-            <div class="proxy-card">
-              <div class="proxy-card-label">Environment Variables</div>
-              <div class="proxy-card-value" id="proxyEnvCount">None detected</div>
-              <div class="proxy-card-meta" id="proxyEnvList">HTTP_PROXY / HTTPS_PROXY / ALL_PROXY</div>
-            </div>
+            <button class="btn-ghost" onclick="openUpdateModal()">Check for Updates</button>
           </div>
         </section>
+      </main>
 
-        <!-- Active Connections Table -->
-        <section class="panel">
-          <div class="panel-header">
+      <!-- View: About -->
+      <main class="view-container hidden" id="viewAbout">
+        <section class="panel about-panel">
+          <div class="about-hero">
+            <img src="logo.svg" class="about-logo" alt="TrafficPolice" />
             <div>
-              <div class="panel-title">Active Network Connections</div>
-              <div class="panel-sub">Live TCP &amp; UDP endpoints mapped to applications and executables</div>
-            </div>
-            <div class="panel-controls">
-              <input
-                class="search-input"
-                id="netSearchBox"
-                type="search"
-                placeholder="Filter by app, IP, port, TCP/UDP..."
-                oninput="renderNetwork()"
-              />
+              <div class="about-title">TrafficPolice <span class="version-pill" id="aboutVersion">v1.0.2</span></div>
+              <div class="about-author">Developed by <strong>Sarthak</strong></div>
             </div>
           </div>
-
-          <div class="table-wrap">
-            <table class="net-table">
-              <thead>
-                <tr>
-                  <th>Application / Executable</th>
-                  <th>PID</th>
-                  <th>Protocol</th>
-                  <th>Local Endpoint</th>
-                  <th>Remote Endpoint</th>
-                  <th>State</th>
-                </tr>
-              </thead>
-              <tbody id="netTableBody">
-                <tr><td colspan="6" class="empty-cell">No active connections detected.</td></tr>
-              </tbody>
-            </table>
-          </div>
+          <p class="about-desc">
+            Lightweight, native Windows 11 firewall and live network monitor built in Rust + Tauri v2.
+            Enforces per-application and per-executable inbound/outbound rules directly via the Windows Filtering Platform / Windows Firewall COM API, with portable zero-bloat persistence and one-click Master Lockdown.
+          </p>
         </section>
-      </div>
-    </main>
+      </main>
+    </div>
   </div>
 
   <!-- Self-Update Modal -->
@@ -288,7 +395,7 @@
       <div class="modal-header">
         <div>
           <div class="modal-title" id="updateModalTitle">Software Update</div>
-          <div class="modal-sub">Current version: <strong id="modalCurrentVersion">v1.0.1</strong></div>
+          <div class="modal-sub">Current version: <strong id="modalCurrentVersion">v1.0.2</strong></div>
         </div>
         <button class="btn-icon" onclick="closeUpdateModal()" aria-label="Close">✕</button>
       </div>
@@ -318,6 +425,7 @@
         .then(function (code) {
           (0, eval)(code);
           initTheme();
+          initDotMatrix();
           loadAppVersion();
           refreshSnapshot(false);
           state.pollTimer = setInterval(function () { refreshSnapshot(false); }, 2000);

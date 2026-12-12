@@ -251,7 +251,7 @@ const INSTALLER_HTML: &str = r#"<!DOCTYPE html>
   <div class="header">
     <div class="logo">TP</div>
     <div class="title">
-      <h1 id="hdrTitle">TrafficPolice v1.0.1 Setup</h1>
+      <h1 id="hdrTitle">TrafficPolice v1.0.2 Setup</h1>
       <p id="hdrSub">Desktop Firewall &amp; Network Visibility &bull; Developed by Sarthak</p>
     </div>
   </div>

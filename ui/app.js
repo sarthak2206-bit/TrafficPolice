@@ -1,15 +1,16 @@
-// TrafficPolice v1.0 — Mica Clarity Frontend (Vanilla JS + Tauri v2 IPC)
+// TrafficPolice v1.0.2 — Obsidian Dot-Matrix + Mica Clarity Frontend
 
 const state = {
   snapshot: null,
-  appVersion: '1.0.1',
-  activeTab: 'apps',
+  appVersion: '1.0.2',
+  activeTab: 'permissions',
   filter: 'all',
   expandedGroups: new Set(),
   pollTimer: null,
   isPolling: false,
   mutationEpoch: 0,
   pendingKeys: new Set(),
+  connHistory: [],
 };
 
 const isTauri = () => Boolean(window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke);
@@ -21,10 +22,99 @@ async function tauriInvoke(cmd, args = {}) {
   return mockInvoke(cmd, args);
 }
 
-// ---------- Theme ----------
+// ---------- Interactive Dot-Matrix Background ----------
+function initDotMatrix() {
+  const canvas = document.getElementById('dotCanvas');
+  if (!canvas) return;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+
+  let width = 0;
+  let height = 0;
+  let dpr = 1;
+  const spacing = 18;
+  const radius = 145;
+  const mouse = { x: -9999, y: -9999, active: false };
+
+  function resize() {
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    width = window.innerWidth;
+    height = window.innerHeight;
+    canvas.width = Math.floor(width * dpr);
+    canvas.height = Math.floor(height * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+
+  window.addEventListener('resize', resize);
+  window.addEventListener('mousemove', (e) => {
+    mouse.x = e.clientX;
+    mouse.y = e.clientY;
+    mouse.active = true;
+  });
+  window.addEventListener('mouseleave', () => {
+    mouse.active = false;
+  });
+
+  resize();
+
+  function draw() {
+    ctx.clearRect(0, 0, width, height);
+    const isDark = document.body.classList.contains('dark');
+
+    // Subtle red radial ambient glow under cursor
+    if (mouse.active) {
+      const grad = ctx.createRadialGradient(mouse.x, mouse.y, 0, mouse.x, mouse.y, radius);
+      grad.addColorStop(0, isDark ? 'rgba(239, 68, 68, 0.16)' : 'rgba(239, 68, 68, 0.10)');
+      grad.addColorStop(0.55, isDark ? 'rgba(239, 68, 68, 0.05)' : 'rgba(239, 68, 68, 0.03)');
+      grad.addColorStop(1, 'rgba(239, 68, 68, 0)');
+      ctx.fillStyle = grad;
+      ctx.fillRect(mouse.x - radius, mouse.y - radius, radius * 2, radius * 2);
+    }
+
+    const baseAlpha = isDark ? 0.22 : 0.16;
+    for (let y = spacing / 2; y < height; y += spacing) {
+      for (let x = spacing / 2; x < width; x += spacing) {
+        let dotR = 1.15;
+        let r = 16;
+        let g = 185;
+        let b = 129;
+        let a = baseAlpha;
+
+        if (mouse.active) {
+          const dx = x - mouse.x;
+          const dy = y - mouse.y;
+          const dist = Math.hypot(dx, dy);
+          if (dist < radius) {
+            const t = 1 - dist / radius;
+            const ease = t * t;
+            // Blend emerald (#10b981 -> 16,185,129) to red (#ef4444 -> 239,68,68)
+            r = Math.round(16 + (239 - 16) * ease);
+            g = Math.round(185 + (68 - 185) * ease);
+            b = Math.round(129 + (68 - 129) * ease);
+            a = baseAlpha + ease * (isDark ? 0.72 : 0.62);
+            dotR = 1.15 + ease * 1.45;
+          }
+        }
+
+        ctx.fillStyle = `rgba(${r}, ${g}, ${b}, ${a.toFixed(3)})`;
+        ctx.beginPath();
+        ctx.arc(x, y, dotR, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    requestAnimationFrame(draw);
+  }
+
+  requestAnimationFrame(draw);
+}
+
+// ---------- Theme (Dark by default) ----------
 function initTheme() {
   const saved = localStorage.getItem('tp_theme');
-  if (saved === 'dark') {
+  if (saved === 'light') {
+    document.body.classList.remove('dark');
+  } else {
     document.body.classList.add('dark');
   }
   updateThemeButton();
@@ -41,21 +131,52 @@ function updateThemeButton() {
   const isDark = document.body.classList.contains('dark');
   const icon = document.getElementById('themeIcon');
   const label = document.getElementById('themeLabel');
-  if (icon) icon.textContent = isDark ? '☀️' : '🌙';
-  if (label) label.textContent = isDark ? 'Light' : 'Dark';
+  if (icon) icon.textContent = isDark ? '🌙' : '☀️';
+  if (label) label.textContent = isDark ? 'Dark' : 'Light';
 }
 
-// ---------- Tabs & Filters ----------
+// ---------- Navigation & Filters ----------
+const TAB_META = {
+  permissions: {
+    title: 'App permissions',
+    sub: 'Control per-app Windows Firewall rules and network permissions.',
+  },
+  firewall: {
+    title: 'Apps & Firewall',
+    sub: 'Manage collective software groups and individual executable overrides.',
+  },
+  network: {
+    title: 'Proxies & Networks',
+    sub: 'Inspect Windows proxies and live TCP/UDP sockets per application.',
+  },
+  settings: {
+    title: 'Settings',
+    sub: 'Configure boot auto-start, appearance, and updates.',
+  },
+  about: {
+    title: 'About TrafficPolice',
+    sub: 'Portable Windows 11 firewall and network monitor.',
+  },
+};
+
 function switchTab(tab) {
   state.activeTab = tab;
-  document.querySelectorAll('.nav-tab').forEach((btn) => {
+  document.querySelectorAll('.nav-item').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.tab === tab);
   });
-  document.getElementById('viewApps').classList.toggle('hidden', tab !== 'apps');
+
+  const meta = TAB_META[tab] || TAB_META.permissions;
+  document.getElementById('pageTitle').textContent = meta.title;
+  document.getElementById('pageSubtitle').textContent = meta.sub;
+
+  const isAppsView = tab === 'permissions' || tab === 'firewall';
+  document.getElementById('viewApps').classList.toggle('hidden', !isAppsView);
   document.getElementById('viewNetwork').classList.toggle('hidden', tab !== 'network');
-  if (tab === 'network') {
-    renderNetwork();
-  }
+  document.getElementById('viewSettings').classList.toggle('hidden', tab !== 'settings');
+  document.getElementById('viewAbout').classList.toggle('hidden', tab !== 'about');
+
+  if (tab === 'network') renderNetwork();
+  if (isAppsView) renderApps();
 }
 
 function setFilter(filter) {
@@ -86,7 +207,7 @@ function showToast(msg) {
   toastTimer = setTimeout(() => el.classList.add('hidden'), 2600);
 }
 
-// ---------- Actions ----------
+// ---------- Actions (Optimistic UI + Poll/Click Protection) ----------
 async function refreshSnapshot(manual = false) {
   if (state.isPolling) return;
   if (!manual && state.pendingKeys.size > 0) return;
@@ -96,6 +217,9 @@ async function refreshSnapshot(manual = false) {
     const snap = await tauriInvoke('get_snapshot');
     if (state.mutationEpoch === startEpoch && state.pendingKeys.size === 0) {
       state.snapshot = snap;
+      const totalConns = snap.total_active_connections || 0;
+      state.connHistory.push(totalConns);
+      if (state.connHistory.length > 12) state.connHistory.shift();
       renderAll();
     }
     if (manual) showToast('Refreshed');
@@ -124,7 +248,6 @@ async function setAutostart(enabled) {
   state.pendingKeys.add(key);
   const myEpoch = ++state.mutationEpoch;
 
-  // Optimistic update
   state.snapshot.autostart_enabled = enabled;
   renderAll();
 
@@ -162,7 +285,6 @@ async function setMasterLockdown(enabled) {
   state.pendingKeys.add(key);
   const myEpoch = ++state.mutationEpoch;
 
-  // Optimistic update
   state.snapshot.master_lockdown = enabled;
   renderAll();
 
@@ -203,7 +325,6 @@ async function setGroupRule(groupId, direction, action) {
   state.pendingKeys.add(key);
   const myEpoch = ++state.mutationEpoch;
 
-  // Optimistic update
   const g = (state.snapshot.groups || []).find((x) => x.id === groupId);
   if (g) {
     if (direction === 'Inbound') {
@@ -256,7 +377,6 @@ async function setExeRule(exePath, direction, actionOrNull) {
   state.pendingKeys.add(key);
   const myEpoch = ++state.mutationEpoch;
 
-  // Optimistic update
   for (const g of state.snapshot.groups || []) {
     const c = (g.children || []).find((x) => x.exe_path === exePath);
     if (c) {
@@ -304,7 +424,6 @@ async function resolveAsk(promptId, action) {
   state.pendingKeys.add(key);
   const myEpoch = ++state.mutationEpoch;
 
-  // Optimistic update
   const ask = (state.snapshot.pending_asks || []).find((a) => a.id === promptId);
   state.snapshot.pending_asks = (state.snapshot.pending_asks || []).filter((a) => a.id !== promptId);
   if (ask) {
@@ -353,22 +472,33 @@ function renderAll() {
   const snap = state.snapshot;
   if (!snap) return;
 
-  // Elevation Banner
-  const elevBanner = document.getElementById('elevationBanner');
-  elevBanner.classList.toggle('hidden', Boolean(snap.is_elevated));
+  // Elevation Banner & Firewall Pill
+  document.getElementById('elevationBanner').classList.toggle('hidden', Boolean(snap.is_elevated));
+  const locked = Boolean(snap.master_lockdown);
 
-  // Start with Windows
+  const fwPill = document.getElementById('firewallStatusPill');
+  const fwText = document.getElementById('firewallStatusText');
+  if (locked) {
+    fwPill.className = 'fw-status-pill locked';
+    fwText.textContent = 'Lockdown: Active';
+  } else if (snap.is_elevated) {
+    fwPill.className = 'fw-status-pill';
+    fwText.textContent = 'Firewall: Active';
+  } else {
+    fwPill.className = 'fw-status-pill warn';
+    fwText.textContent = 'Firewall: Read-Only';
+  }
+
+  // Start with Windows (Settings)
   const autostartOn = Boolean(snap.autostart_enabled);
-  const autoPill = document.getElementById('autostartPill');
   const autoSw = document.getElementById('autostartSwitch');
-  if (autoPill && autoSw) {
-    autoPill.classList.toggle('is-pending', state.pendingKeys.has('autostart'));
+  if (autoSw) {
+    autoSw.classList.toggle('is-pending', state.pendingKeys.has('autostart'));
     autoSw.classList.toggle('on-accent', autostartOn);
     autoSw.setAttribute('aria-checked', String(autostartOn));
   }
 
   // Master Lockdown
-  const locked = Boolean(snap.master_lockdown);
   document.getElementById('lockdownBanner').classList.toggle('hidden', !locked);
   const pill = document.getElementById('lockdownPill');
   pill.classList.toggle('active', locked);
@@ -376,38 +506,43 @@ function renderAll() {
   const sw = document.getElementById('masterLockdownSwitch');
   sw.classList.toggle('on-red', locked);
   sw.setAttribute('aria-checked', String(locked));
-  document.getElementById('lockdownStateText').textContent = locked ? 'ACTIVE' : 'Off';
+  document.getElementById('lockdownStateText').textContent = locked ? 'ACTIVE' : 'OFF';
 
-  // Connection badge
+  // Connection badge & KPIs
   document.getElementById('connBadge').textContent = String(snap.total_active_connections || 0);
+  renderKpis(snap);
 
   // Ask Queue
   renderAskQueue(snap.pending_asks || []);
-
-  // Right Shield Panel
-  renderShieldPanel(snap);
 
   // Category filter options
   updateCategoryOptions(snap.groups || []);
 
   // Active View
-  if (state.activeTab === 'apps') {
+  if (state.activeTab === 'permissions' || state.activeTab === 'firewall') {
     renderApps();
-  } else {
+  } else if (state.activeTab === 'network') {
     renderNetwork();
   }
 }
 
-function updateCategoryOptions(groups) {
-  const select = document.getElementById('categoryFilter');
-  if (!select) return;
-  const current = select.value || 'all';
-  const cats = Array.from(new Set(groups.map((g) => g.category).filter(Boolean))).sort();
-  select.innerHTML =
-    '<option value="all">All Categories</option>' +
-    cats.map((c) => `<option value="${escAttr(c)}">${esc(c)}</option>`).join('');
-  if (current === 'all' || cats.includes(current)) {
-    select.value = current;
+function renderKpis(snap) {
+  const groups = snap.groups || [];
+  let runningCount = 0;
+  for (const g of groups) {
+    if ((g.children || []).some((c) => c.is_running)) runningCount++;
+  }
+
+  document.getElementById('statGroups').textContent = String(groups.length);
+  document.getElementById('statRunning').textContent = String(runningCount);
+  document.getElementById('statConns').textContent = String(snap.total_active_connections || 0);
+  document.getElementById('statAsks').textContent = String((snap.pending_asks || []).length);
+
+  // Update total sparkline if history exists
+  const svg = document.getElementById('totalSparkline');
+  if (svg && state.connHistory.length >= 2) {
+    const pts = buildSparklinePoints(state.connHistory, 88, 26);
+    svg.innerHTML = `<polyline fill="none" stroke="#3b82f6" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" points="${pts}"></polyline>`;
   }
 }
 
@@ -431,7 +566,7 @@ function renderAskQueue(asks) {
         : `Port ${esc(ask.remote_port)}`;
       return `
         <div class="ask-card">
-          <div class="ask-card-main">
+          <div>
             <div class="ask-card-title">
               ${esc(ask.exe_name)}
               <span class="meta-badge">${esc(ask.group_name)}</span>
@@ -451,61 +586,27 @@ function renderAskQueue(asks) {
     .join('');
 }
 
-function renderShieldPanel(snap) {
-  const locked = Boolean(snap.master_lockdown);
-  const hero = document.getElementById('statusHero');
-  hero.classList.toggle('locked', locked);
-  document.getElementById('heroBadge').textContent = locked
-    ? 'LOCKDOWN ACTIVE'
-    : snap.is_elevated
-      ? 'SHIELD ACTIVE'
-      : 'STANDARD MODE';
-  document.getElementById('heroTitle').textContent = locked
-    ? 'All Traffic Blocked'
-    : 'TrafficPolice Guard';
-  document.getElementById('heroSub').textContent = locked
-    ? 'Master Lockdown is blocking every incoming and outgoing packet.'
-    : snap.is_elevated
-      ? 'Windows Firewall rules are actively enforced per application.'
-      : 'Monitoring active sockets. Relaunch as Admin to enforce rules.';
-
-  const groups = snap.groups || [];
-  let runningCount = 0;
-  for (const g of groups) {
-    if ((g.children || []).some((c) => c.is_running)) runningCount++;
-  }
-
-  document.getElementById('statGroups').textContent = String(groups.length);
-  document.getElementById('statRunning').textContent = String(runningCount);
-  document.getElementById('statConns').textContent = String(snap.total_active_connections || 0);
-  document.getElementById('statAsks').textContent = String((snap.pending_asks || []).length);
-
-  // Mini proxy status
-  const proxies = snap.proxies || {};
-  const badge = document.getElementById('miniProxyBadge');
-  const detail = document.getElementById('miniProxyDetail');
-  if (proxies.system_proxy_enabled) {
-    badge.textContent = 'Proxy On';
-    badge.className = 'status-pill on';
-    detail.textContent = proxies.system_proxy_server || 'System proxy configured';
-  } else if (proxies.winhttp_proxy || (proxies.env_proxies && proxies.env_proxies.length)) {
-    badge.textContent = 'Detected';
-    badge.className = 'status-pill on';
-    detail.textContent = proxies.winhttp_proxy || proxies.env_proxies[0];
-  } else {
-    badge.textContent = 'Direct';
-    badge.className = 'status-pill off';
-    detail.textContent = 'No system or WinHTTP proxy active';
+function updateCategoryOptions(groups) {
+  const select = document.getElementById('categoryFilter');
+  if (!select) return;
+  const current = select.value || 'all';
+  const cats = Array.from(new Set(groups.map((g) => g.category).filter(Boolean))).sort();
+  select.innerHTML =
+    '<option value="all">All Categories</option>' +
+    cats.map((c) => `<option value="${escAttr(c)}">${esc(c)}</option>`).join('');
+  if (current === 'all' || cats.includes(current)) {
+    select.value = current;
   }
 }
 
 function renderApps() {
   const snap = state.snapshot;
   const list = document.getElementById('appList');
-  if (!snap) return;
+  if (!snap || !list) return;
 
   const query = (document.getElementById('searchBox').value || '').trim().toLowerCase();
   const catFilter = (document.getElementById('categoryFilter') && document.getElementById('categoryFilter').value) || 'all';
+
   const groups = (snap.groups || []).filter((g) => {
     const children = g.children || [];
     const anyRunning = children.some((c) => c.is_running);
@@ -545,19 +646,25 @@ function renderApps() {
     return;
   }
 
-  list.innerHTML = groups.map((g) => renderGroupCard(g)).join('');
+  list.innerHTML = groups.map((g) => renderGroupRow(g)).join('');
 }
 
-function renderGroupCard(g) {
+function renderGroupRow(g) {
   const children = g.children || [];
   const isExpanded = state.expandedGroups.has(g.id);
   const runningChildren = children.filter((c) => c.is_running).length;
   const initials = getInitials(g.name);
-  const subText = g.publisher || g.install_location || `${children.length} executable(s)`;
+  const subParts = [];
+  if (g.active_connections_count > 0) subParts.push(`${g.active_connections_count} conn`);
+  if (g.publisher) subParts.push(g.publisher);
+  else if (g.install_location) subParts.push(g.install_location);
+  else subParts.push(`${children.length} executable(s)`);
+
+  const sparkPts = rowSparklinePoints(g.active_connections_count || 0);
 
   return `
-    <div class="group-card">
-      <div class="group-header">
+    <div class="group-block">
+      <div class="group-row">
         <div class="group-left" onclick="toggleGroupExpand('${escAttr(g.id)}')">
           <button
             class="chevron-btn ${isExpanded ? 'expanded' : ''}"
@@ -573,17 +680,26 @@ function renderGroupCard(g) {
             <div class="group-title-row">
               <span class="group-title">${esc(g.name)}</span>
               ${g.category ? `<span class="meta-badge category">${esc(g.category)}</span>` : ''}
-              <span class="meta-badge">${children.length} .exe</span>
+              <span class="meta-badge">${children.length}.exe</span>
               ${runningChildren > 0 ? `<span class="meta-badge running">Running (${runningChildren})</span>` : ''}
-              ${g.active_connections_count > 0 ? `<span class="meta-badge">${g.active_connections_count} conn</span>` : ''}
             </div>
-            <div class="group-sub" title="${escAttr(g.install_location || subText)}">${esc(subText)}</div>
+            <div class="group-sub" title="${escAttr(g.install_location || '')}">${esc(subParts.join(' • '))}</div>
           </div>
         </div>
 
-        <div class="controls-group">
-          ${renderGroupSegControl(g.id, 'Inbound', 'Incoming', g.collective_inbound)}
-          ${renderGroupSegControl(g.id, 'Outbound', 'Outgoing', g.collective_outbound)}
+        <div class="dir-cell">
+          ${renderGroupSelect(g.id, 'Inbound', g.collective_inbound)}
+        </div>
+
+        <div class="dir-cell">
+          ${renderGroupSelect(g.id, 'Outbound', g.collective_outbound)}
+        </div>
+
+        <div class="conn-cell">
+          <span><span class="conn-num">${g.active_connections_count || 0}</span> <span class="conn-unit">conn</span></span>
+          <svg class="row-sparkline" viewBox="0 0 56 18" preserveAspectRatio="none">
+            <polyline fill="none" stroke="${g.active_connections_count > 0 ? '#3b82f6' : '#475569'}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" points="${sparkPts}"></polyline>
+          </svg>
         </div>
       </div>
 
@@ -592,21 +708,20 @@ function renderGroupCard(g) {
   `;
 }
 
-function renderGroupSegControl(groupId, direction, label, activeAction) {
-  const actions = ['Allow', 'Block', 'Ask'];
+function renderGroupSelect(groupId, direction, activeAction) {
+  const actions = ['Allow', 'Ask', 'Block'];
   const isPending = state.pendingKeys.has(`group:${groupId}:${direction}`);
+  const cls = `rule-${String(activeAction || 'Ask').toLowerCase()}`;
   return `
-    <div class="dir-control ${isPending ? 'is-pending' : ''}">
-      <span class="dir-label">${label}</span>
-      <div class="seg-switch">
-        ${actions
-          .map((act) => {
-            const cls = activeAction === act ? `active-${act.toLowerCase()}` : '';
-            return `<button class="seg-btn ${cls}" onclick="setGroupRule('${escAttr(groupId)}', '${direction}', '${act}')">${act}</button>`;
-          })
-          .join('')}
-      </div>
-    </div>
+    <select
+      class="rule-select ${cls} ${isPending ? 'is-pending' : ''}"
+      aria-label="${direction} rule"
+      onchange="setGroupRule('${escAttr(groupId)}', '${direction}', this.value)"
+    >
+      ${actions
+        .map((act) => `<option value="${act}" ${activeAction === act ? 'selected' : ''}>${act}</option>`)
+        .join('')}
+    </select>
   `;
 }
 
@@ -616,47 +731,54 @@ function renderChildRow(c) {
   return `
     <div class="child-row">
       <div class="child-left">
-        <div class="child-name-row">
-          <span class="child-name">${esc(c.name)}</span>
-          ${
-            c.is_running
-              ? `<span class="meta-badge running">PID ${esc(pids || '?')}</span>`
-              : `<span class="meta-badge">Idle</span>`
-          }
-          ${connCount > 0 ? `<span class="meta-badge">${connCount} conn</span>` : ''}
+        <div class="exe-badge">EXE</div>
+        <div class="child-meta">
+          <div class="child-name-row">
+            <span class="child-name">${esc(c.name)}</span>
+            ${
+              c.is_running
+                ? `<span class="meta-badge running">PID ${esc(pids || '?')}</span>`
+                : `<span class="meta-badge">Idle</span>`
+            }
+          </div>
+          <div class="child-path" title="${escAttr(c.exe_path)}">${esc(c.exe_path)}</div>
         </div>
-        <div class="child-path" title="${escAttr(c.exe_path)}">${esc(c.exe_path)}</div>
       </div>
 
-      <div class="controls-group">
-        ${renderChildSegControl(c.exe_path, 'Inbound', 'Incoming', c.inbound_rule, c.effective_inbound)}
-        ${renderChildSegControl(c.exe_path, 'Outbound', 'Outgoing', c.outbound_rule, c.effective_outbound)}
+      <div class="dir-cell">
+        ${renderChildSelect(c.exe_path, 'Inbound', c.inbound_rule, c.effective_inbound)}
+      </div>
+
+      <div class="dir-cell">
+        ${renderChildSelect(c.exe_path, 'Outbound', c.outbound_rule, c.effective_outbound)}
+      </div>
+
+      <div class="conn-cell">
+        <span><span class="conn-num">${connCount}</span> <span class="conn-unit">conn</span></span>
       </div>
     </div>
   `;
 }
 
-function renderChildSegControl(exePath, direction, label, explicitRule, effectiveRule) {
-  const actions = ['Allow', 'Block', 'Ask'];
+function renderChildSelect(exePath, direction, explicitRule, effectiveRule) {
   const isInherit = explicitRule === null || explicitRule === undefined;
   const isPending = state.pendingKeys.has(`exe:${exePath}:${direction}`);
+  const currentVal = isInherit ? 'Inherit' : explicitRule;
+  const cls = isInherit
+    ? `rule-${String(effectiveRule || 'Ask').toLowerCase()}`
+    : `rule-${String(explicitRule).toLowerCase()}`;
+
   return `
-    <div class="dir-control ${isPending ? 'is-pending' : ''}">
-      <span class="dir-label">${label} (${esc(effectiveRule)})</span>
-      <div class="seg-switch">
-        ${actions
-          .map((act) => {
-            const cls = !isInherit && explicitRule === act ? `active-${act.toLowerCase()}` : '';
-            return `<button class="seg-btn ${cls}" onclick="setExeRule('${escAttr(exePath)}', '${direction}', '${act}')">${act}</button>`;
-          })
-          .join('')}
-        <button
-          class="seg-btn ${isInherit ? 'active-inherit' : ''}"
-          title="Inherit collective rule from parent software group"
-          onclick="setExeRule('${escAttr(exePath)}', '${direction}', null)"
-        >Inherit</button>
-      </div>
-    </div>
+    <select
+      class="rule-select ${cls} ${isPending ? 'is-pending' : ''}"
+      aria-label="${direction} executable rule"
+      onchange="setExeRule('${escAttr(exePath)}', '${direction}', this.value === 'Inherit' ? null : this.value)"
+    >
+      <option value="Inherit" ${currentVal === 'Inherit' ? 'selected' : ''}>Inherit (${esc(effectiveRule)})</option>
+      <option value="Allow" ${currentVal === 'Allow' ? 'selected' : ''}>Allow</option>
+      <option value="Ask" ${currentVal === 'Ask' ? 'selected' : ''}>Ask</option>
+      <option value="Block" ${currentVal === 'Block' ? 'selected' : ''}>Block</option>
+    </select>
   `;
 }
 
@@ -664,7 +786,6 @@ function renderNetwork() {
   const snap = state.snapshot;
   if (!snap) return;
 
-  // Proxies
   const p = snap.proxies || {};
   document.getElementById('proxySystemStatus').textContent = p.system_proxy_enabled
     ? 'Enabled'
@@ -686,7 +807,6 @@ function renderNetwork() {
     ? envProxies.join(' | ')
     : 'HTTP_PROXY / HTTPS_PROXY / ALL_PROXY';
 
-  // Connections Table
   const query = (document.getElementById('netSearchBox').value || '').trim().toLowerCase();
   const rows = [];
   for (const g of snap.groups || []) {
@@ -747,6 +867,27 @@ function renderNetwork() {
 }
 
 // ---------- Helpers ----------
+function buildSparklinePoints(values, w, h) {
+  const max = Math.max(...values, 1);
+  const min = Math.min(...values, 0);
+  const span = Math.max(max - min, 1);
+  return values
+    .map((v, i) => {
+      const x = ((i / Math.max(values.length - 1, 1)) * w).toFixed(1);
+      const y = (h - 3 - ((v - min) / span) * (h - 6)).toFixed(1);
+      return `${x},${y}`;
+    })
+    .join(' ');
+}
+
+function rowSparklinePoints(conns) {
+  if (conns <= 0) return '0,15 14,15 28,15 42,15 56,15';
+  const base = [14, 11, 13, 8, 12, 6, 9];
+  return base
+    .map((y, i) => `${((i / 6) * 56).toFixed(1)},${Math.max(3, Math.min(16, y - (conns % 4))).toFixed(1)}`)
+    .join(' ');
+}
+
 function formatTimestamp(ts) {
   if (typeof ts === 'number' && ts > 0) {
     return new Date(ts * 1000).toLocaleTimeString();
@@ -776,149 +917,16 @@ function escAttr(val) {
     .replace(/"/g, '&quot;');
 }
 
-// ---------- Browser Preview Mock Fallback ----------
-const mockState = {
-  is_elevated: false,
-  master_lockdown: false,
-  proxies: {
-    system_proxy_enabled: false,
-    system_proxy_server: null,
-    proxy_bypass: null,
-    env_proxies: [],
-    winhttp_proxy: null,
-  },
-  pending_asks: [
-    {
-      id: 'ask-1',
-      exe_path: 'C:\\Program Files\\Rhino 8\\System\\Rhino.exe',
-      exe_name: 'Rhino.exe',
-      group_name: 'Rhino 8',
-      direction: 'Outbound',
-      remote_addr: '52.21.14.88',
-      remote_port: 443,
-      protocol: 'TCP',
-      timestamp: 'Just now',
-    },
-  ],
-  groups: [
-    {
-      id: 'rhino-8',
-      name: 'Rhino 8',
-      publisher: 'Robert McNeel & Associates',
-      install_location: 'C:\\Program Files\\Rhino 8',
-      collective_inbound: 'Block',
-      collective_outbound: 'Ask',
-      active_connections_count: 2,
-      children: [
-        {
-          id: 'rhino-exe',
-          name: 'Rhino.exe',
-          exe_path: 'C:\\Program Files\\Rhino 8\\System\\Rhino.exe',
-          pids: [14220],
-          inbound_rule: null,
-          outbound_rule: null,
-          effective_inbound: 'Block',
-          effective_outbound: 'Ask',
-          is_running: true,
-          connections: [
-            {
-              protocol: 'TCP',
-              local_addr: '192.168.1.42',
-              local_port: 54120,
-              remote_addr: '52.21.14.88',
-              remote_port: 443,
-              state: 'SYN_SENT',
-              pid: 14220,
-              exe_path: 'C:\\Program Files\\Rhino 8\\System\\Rhino.exe',
-            },
-          ],
-        },
-        {
-          id: 'rhino-updater',
-          name: 'McNeelUpdate.exe',
-          exe_path: 'C:\\Program Files\\Rhino 8\\System\\McNeelUpdate.exe',
-          pids: [],
-          inbound_rule: 'Block',
-          outbound_rule: 'Block',
-          effective_inbound: 'Block',
-          effective_outbound: 'Block',
-          is_running: false,
-          connections: [],
-        },
-      ],
-    },
-  ],
-  total_active_connections: 1,
-};
-
-function mockInvoke(cmd, args) {
-  if (cmd === 'get_snapshot') return structuredClone(mockState);
-  if (cmd === 'set_master_lockdown') {
-    mockState.master_lockdown = Boolean(args.enabled);
-    return structuredClone(mockState);
-  }
-  if (cmd === 'set_group_rule') {
-    const g = mockState.groups.find((x) => x.id === args.groupId);
-    if (g) {
-      if (args.direction === 'Inbound') g.collective_inbound = args.action;
-      else g.collective_outbound = args.action;
-      for (const c of g.children) {
-        c.effective_inbound = c.inbound_rule || g.collective_inbound;
-        c.effective_outbound = c.outbound_rule || g.collective_outbound;
-      }
-    }
-    return structuredClone(mockState);
-  }
-  if (cmd === 'set_exe_rule') {
-    for (const g of mockState.groups) {
-      const c = g.children.find((x) => x.exe_path === args.exePath);
-      if (c) {
-        if (args.direction === 'Inbound') c.inbound_rule = args.action;
-        else c.outbound_rule = args.action;
-        c.effective_inbound = c.inbound_rule || g.collective_inbound;
-        c.effective_outbound = c.outbound_rule || g.collective_outbound;
-      }
-    }
-    return structuredClone(mockState);
-  }
-  if (cmd === 'resolve_ask') {
-    mockState.pending_asks = mockState.pending_asks.filter((a) => a.id !== args.promptId);
-    return structuredClone(mockState);
-  }
-  if (cmd === 'relaunch_as_admin') {
-    showToast('Relaunch as Admin is only available in the desktop app.');
-    return null;
-  }
-  if (cmd === 'get_app_version') return '1.0.1';
-  if (cmd === 'set_autostart') {
-    mockState.autostart_enabled = Boolean(args.enabled);
-    return mockState.autostart_enabled;
-  }
-  if (cmd === 'check_and_stage_update') {
-    return {
-      current_version: '1.0.1',
-      available: false,
-      remote_version: null,
-      source: '',
-      message: "You're up to date (v1.0.1)",
-    };
-  }
-  if (cmd === 'restart_with_staged_update') {
-    return 'Restart is only available in the desktop app.';
-  }
-  return null;
-}
-
 // ---------- Self-Updater ----------
 async function loadAppVersion() {
   try {
     const ver = await tauriInvoke('get_app_version');
     if (ver) {
       state.appVersion = ver;
-      const pill = document.getElementById('versionPill');
-      const modalVer = document.getElementById('modalCurrentVersion');
-      if (pill) pill.textContent = `v${ver}`;
-      if (modalVer) modalVer.textContent = `v${ver}`;
+      ['versionPill', 'modalCurrentVersion', 'settingsVersion', 'aboutVersion'].forEach((id) => {
+        const el = document.getElementById(id);
+        if (el) el.textContent = `v${ver}`;
+      });
     }
   } catch (err) {
     console.warn('Could not load app version:', err);
@@ -984,9 +992,138 @@ async function runRestartWithStagedUpdate() {
   }
 }
 
+// ---------- Browser Preview Mock Fallback ----------
+const mockState = {
+  is_elevated: true,
+  master_lockdown: false,
+  autostart_enabled: true,
+  proxies: {
+    system_proxy_enabled: false,
+    system_proxy_server: null,
+    proxy_bypass: null,
+    env_proxies: [],
+    winhttp_proxy: null,
+  },
+  pending_asks: [],
+  groups: [
+    {
+      id: 'smart-connect',
+      name: 'Smart Connect',
+      category: 'Installed Apps',
+      publisher: '(C) Motorola',
+      install_location: 'C:\\Program Files\\Motorola\\Smart Connect',
+      collective_inbound: 'Allow',
+      collective_outbound: 'Allow',
+      active_connections_count: 86,
+      children: [
+        {
+          id: 'sc-exe',
+          name: 'SmartConnect.exe',
+          exe_path: 'C:\\Program Files\\Motorola\\Smart Connect\\SmartConnect.exe',
+          pids: [14220],
+          inbound_rule: 'Allow',
+          outbound_rule: 'Allow',
+          effective_inbound: 'Allow',
+          effective_outbound: 'Allow',
+          is_running: true,
+          connections: new Array(52).fill({
+            protocol: 'TCP',
+            local_addr: '192.168.1.42',
+            local_port: 54120,
+            remote_addr: '52.21.14.88',
+            remote_port: 443,
+            state: 'ESTABLISHED',
+            pid: 14220,
+          }),
+        },
+        {
+          id: 'sc-service',
+          name: 'sc_service.exe',
+          exe_path: 'C:\\Program Files\\Motorola\\Smart Connect\\sc_service.exe',
+          pids: [15890],
+          inbound_rule: 'Ask',
+          outbound_rule: 'Block',
+          effective_inbound: 'Ask',
+          effective_outbound: 'Block',
+          is_running: true,
+          connections: new Array(34).fill({
+            protocol: 'TCP',
+            local_addr: '192.168.1.42',
+            local_port: 54121,
+            remote_addr: '52.21.14.88',
+            remote_port: 443,
+            state: 'ESTABLISHED',
+            pid: 15890,
+          }),
+        },
+      ],
+    },
+  ],
+  total_active_connections: 86,
+};
+
+function mockInvoke(cmd, args) {
+  if (cmd === 'get_snapshot') return structuredClone(mockState);
+  if (cmd === 'set_master_lockdown') {
+    mockState.master_lockdown = Boolean(args.enabled);
+    return structuredClone(mockState);
+  }
+  if (cmd === 'set_autostart') {
+    mockState.autostart_enabled = Boolean(args.enabled);
+    return mockState.autostart_enabled;
+  }
+  if (cmd === 'set_group_rule') {
+    const g = mockState.groups.find((x) => x.id === args.groupId);
+    if (g) {
+      if (args.direction === 'Inbound') g.collective_inbound = args.action;
+      else g.collective_outbound = args.action;
+      for (const c of g.children) {
+        c.effective_inbound = c.inbound_rule || g.collective_inbound;
+        c.effective_outbound = c.outbound_rule || g.collective_outbound;
+      }
+    }
+    return structuredClone(mockState);
+  }
+  if (cmd === 'set_exe_rule') {
+    for (const g of mockState.groups) {
+      const c = g.children.find((x) => x.exe_path === args.exePath);
+      if (c) {
+        if (args.direction === 'Inbound') c.inbound_rule = args.action;
+        else c.outbound_rule = args.action;
+        c.effective_inbound = c.inbound_rule || g.collective_inbound;
+        c.effective_outbound = c.outbound_rule || g.collective_outbound;
+      }
+    }
+    return structuredClone(mockState);
+  }
+  if (cmd === 'resolve_ask') {
+    mockState.pending_asks = mockState.pending_asks.filter((a) => a.id !== args.promptId);
+    return structuredClone(mockState);
+  }
+  if (cmd === 'relaunch_as_admin') {
+    showToast('Relaunch as Admin is only available in the desktop app.');
+    return null;
+  }
+  if (cmd === 'get_app_version') return '1.0.2';
+  if (cmd === 'check_and_stage_update') {
+    return {
+      current_version: '1.0.2',
+      available: false,
+      remote_version: null,
+      source: '',
+      message: "You're up to date (v1.0.2)",
+    };
+  }
+  if (cmd === 'restart_with_staged_update') {
+    return 'Restart is only available in the desktop app.';
+  }
+  return null;
+}
+
 // ---------- Boot ----------
 window.addEventListener('DOMContentLoaded', () => {
   initTheme();
+  initDotMatrix();
   loadAppVersion();
   refreshSnapshot(false);
   state.pollTimer = setInterval(() => refreshSnapshot(false), 2000);

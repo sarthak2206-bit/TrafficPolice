@@ -12,7 +12,35 @@ pub const DEFAULT_UPDATE_URL: &str =
     "https://github.com/sarthak2206-bit/TrafficPolice/releases/latest/download/version.json";
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-const DETACHED_PROCESS: u32 = 0x0000_0008;
+const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+
+fn encode_ps_base64(script: &str) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut bytes = Vec::with_capacity(script.len() * 2);
+    for u in script.encode_utf16() {
+        bytes.extend_from_slice(&u.to_le_bytes());
+    }
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
+        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3F) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 0x3F) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(n & 0x3F) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum UpdaterError {
@@ -314,17 +342,65 @@ pub fn restart_with_staged_update() -> Result<String, UpdaterError> {
     }
     verify_pe_binary(&new_path)?;
 
-    let cur_s = current_exe.to_string_lossy();
-    let new_s = new_path.to_string_lossy();
-    let old_s = old_path.to_string_lossy();
+    let cur_s = current_exe.to_string_lossy().replace('\'', "''");
+    let new_s = new_path.to_string_lossy().replace('\'', "''");
+    let old_s = old_path.to_string_lossy().replace('\'', "''");
+    let dir_s = current_exe
+        .parent()
+        .map(|p| p.to_string_lossy().replace('\'', "''"))
+        .unwrap_or_default();
+    let pid = std::process::id();
 
-    let script = format!(
-        "ping 127.0.0.1 -n 2 > nul & del /f /q \"{old_s}\" > nul 2>&1 & move /y \"{cur_s}\" \"{old_s}\" > nul & move /y \"{new_s}\" \"{cur_s}\" > nul & start \"\" \"{cur_s}\""
+    let ps_script = format!(
+        r#"$log = Join-Path $env:TEMP 'TrafficPolice-updater.log'
+function Log($m) {{ Add-Content -Path $log -Value ("$(Get-Date -Format o) " + $m) -ErrorAction SilentlyContinue }}
+$cur = '{cur_s}'
+$new = '{new_s}'
+$old = '{old_s}'
+$dir = '{dir_s}'
+$waitPid = {pid}
+Log "Updater started: pid=$waitPid cur=$cur new=$new"
+for ($i = 0; $i -lt 100; $i++) {{
+    if (-not (Get-Process -Id $waitPid -ErrorAction SilentlyContinue)) {{ break }}
+    Start-Sleep -Milliseconds 150
+}}
+$swapped = $false
+for ($r = 0; $r -lt 15; $r++) {{
+    try {{
+        if (Test-Path -LiteralPath $old) {{ Remove-Item -LiteralPath $old -Force -ErrorAction SilentlyContinue }}
+        if (Test-Path -LiteralPath $cur) {{ Move-Item -LiteralPath $cur -Destination $old -Force -ErrorAction Stop }}
+        Move-Item -LiteralPath $new -Destination $cur -Force -ErrorAction Stop
+        $swapped = $true
+        Log "Swap succeeded on attempt $($r + 1)"
+        break
+    }} catch {{
+        Log "Swap attempt $($r + 1) failed: $($_.Exception.Message)"
+        Start-Sleep -Milliseconds 200
+    }}
+}}
+if ($swapped) {{
+    try {{
+        Start-Process -FilePath $cur -WorkingDirectory $dir
+        Log "Relaunched $cur"
+    }} catch {{
+        Log "Relaunch failed: $($_.Exception.Message)"
+    }}
+}} else {{
+    Log "Swap aborted after 15 attempts"
+}}"#
     );
 
-    Command::new("cmd.exe")
-        .args(["/C", &script])
-        .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
+    let encoded = encode_ps_base64(&ps_script);
+    Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-EncodedCommand",
+            &encoded,
+        ])
+        .creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP)
         .spawn()?;
 
     Ok(format!("Update staged at {}; restarting...", new_path.display()))
