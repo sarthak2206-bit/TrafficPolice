@@ -760,7 +760,11 @@ impl TrafficPoliceEngine {
 
     /// Spawns the detached swapper to replace `TrafficPolice.exe` with the staged `.new` binary and relaunch.
     pub fn restart_with_staged_update(&self) -> Result<String, TpError> {
-        Ok(updater::restart_with_staged_update()?)
+        self.restart_with_staged_update_mode(false)
+    }
+
+    pub fn restart_with_staged_update_mode(&self, start_minimized: bool) -> Result<String, TpError> {
+        Ok(updater::restart_with_staged_update_with_args(start_minimized)?)
     }
 
     /// Stages the update binary and spawns the detached swapper to replace and relaunch `TrafficPolice.exe`.

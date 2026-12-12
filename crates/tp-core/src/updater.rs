@@ -334,6 +334,12 @@ pub fn check_and_stage_update(
 
 /// Spawns a detached helper to swap `TrafficPolice.exe` -> `.old`, `.new` -> `.exe`, and relaunch.
 pub fn restart_with_staged_update() -> Result<String, UpdaterError> {
+    restart_with_staged_update_with_args(false)
+}
+
+/// Spawns a detached helper to swap `TrafficPolice.exe` -> `.old`, `.new` -> `.exe`, and relaunch,
+/// optionally passing `--minimized` when started from Windows boot tray mode.
+pub fn restart_with_staged_update_with_args(start_minimized: bool) -> Result<String, UpdaterError> {
     let (current_exe, new_path, old_path) = current_exe_paths()?;
     if !new_path.is_file() {
         return Err(UpdaterError::Message(
@@ -350,6 +356,11 @@ pub fn restart_with_staged_update() -> Result<String, UpdaterError> {
         .map(|p| p.to_string_lossy().replace('\'', "''"))
         .unwrap_or_default();
     let pid = std::process::id();
+    let launch_cmd = if start_minimized {
+        "Start-Process -FilePath $cur -ArgumentList '--minimized' -WorkingDirectory $dir"
+    } else {
+        "Start-Process -FilePath $cur -WorkingDirectory $dir"
+    };
 
     let ps_script = format!(
         r#"$log = Join-Path $env:TEMP 'TrafficPolice-updater.log'
@@ -359,7 +370,7 @@ $new = '{new_s}'
 $old = '{old_s}'
 $dir = '{dir_s}'
 $waitPid = {pid}
-Log "Updater started: pid=$waitPid cur=$cur new=$new"
+Log "Updater started: pid=$waitPid cur=$cur new=$new minimized={start_minimized}"
 for ($i = 0; $i -lt 100; $i++) {{
     if (-not (Get-Process -Id $waitPid -ErrorAction SilentlyContinue)) {{ break }}
     Start-Sleep -Milliseconds 150
@@ -380,7 +391,7 @@ for ($r = 0; $r -lt 15; $r++) {{
 }}
 if ($swapped) {{
     try {{
-        Start-Process -FilePath $cur -WorkingDirectory $dir
+        {launch_cmd}
         Log "Relaunched $cur"
     }} catch {{
         Log "Relaunch failed: $($_.Exception.Message)"

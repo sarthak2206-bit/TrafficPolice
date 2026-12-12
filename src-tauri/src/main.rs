@@ -5,7 +5,7 @@ use std::sync::Arc;
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    Manager, State,
+    Emitter, Manager, State,
 };
 use tp_core::{
     DashboardSnapshot, Direction, LiveTelemetry, RuleAction, TrafficPoliceEngine, UpdateCheckResult,
@@ -259,6 +259,7 @@ fn main() {
     let start_minimized = std::env::args().any(|a| a == "--minimized");
     let engine = Arc::new(TrafficPoliceEngine::new().expect("Failed to initialize TrafficPoliceEngine"));
 
+    let engine_setup = engine.clone();
     tauri::Builder::default()
         .manage(AppState { engine })
         .setup(move |app| {
@@ -278,6 +279,23 @@ fn main() {
                     let _ = window.set_focus();
                 }
             }
+            let app_handle = app.handle().clone();
+            let engine_upd = engine_setup.clone();
+            std::thread::spawn(move || {
+                if let Ok(res) = engine_upd.check_and_stage_update() {
+                    if res.staged {
+                        if !start_minimized {
+                            let ver = res.remote_version.clone().unwrap_or_default();
+                            let _ = app_handle.emit("auto-updating", ver);
+                            std::thread::sleep(std::time::Duration::from_millis(800));
+                        }
+                        if engine_upd.restart_with_staged_update_mode(start_minimized).is_ok() {
+                            std::thread::sleep(std::time::Duration::from_millis(200));
+                            app_handle.exit(0);
+                        }
+                    }
+                }
+            });
             Ok(())
         })
         .on_window_event(|window, event| {

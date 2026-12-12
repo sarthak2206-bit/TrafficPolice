@@ -2,7 +2,7 @@
 
 var state = {
   snapshot: null,
-  appVersion: '1.0.9',
+  appVersion: '1.1.10',
   activeTab: 'firewall',
   filter: 'all',
   sortKey: 'traffic',
@@ -1448,6 +1448,12 @@ function bootTrafficPolice() {
   initTheme();
   initDotMatrix();
   loadAppVersion();
+  if (window.__TAURI__ && window.__TAURI__.event && window.__TAURI__.event.listen) {
+    window.__TAURI__.event.listen('auto-updating', (ev) => {
+      const ver = ev && ev.payload ? `v${ev.payload}` : 'latest version';
+      showToast(`Auto-updating to ${ver} and restarting...`);
+    });
+  }
   refreshSnapshot(false);
   state.pollTimer = setInterval(() => refreshSnapshot(false), 5000);
   state.telemetryTimer = setInterval(() => pollLiveTelemetry(), 100);
