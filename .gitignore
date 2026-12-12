@@ -1,0 +1,8 @@
+target/
+*.old
+*.new
+*.WebView2/
+rules.json
+backup_policy.json
+TrafficPolice.exe
+TrafficPolice-Setup.exe

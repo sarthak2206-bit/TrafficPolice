@@ -1,0 +1,50 @@
+name: Release TrafficPolice
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build TrafficPolice (release)
+        run: cargo build --release -p traffic-police
+
+      - name: Build TrafficPolice-Setup (release)
+        run: cargo build --release -p tp-installer
+
+      - name: Prepare release assets
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item target\release\TrafficPolice.exe dist\TrafficPolice.exe -Force
+          Copy-Item target\release\TrafficPolice-Setup.exe dist\TrafficPolice-Setup.exe -Force
+          $tag = "${{ github.ref_name }}"
+          $ver = $tag.TrimStart("v")
+          $manifest = @{
+            version = $ver
+            url = "https://github.com/sarthak2206-bit/assteroid_destroyer/releases/latest/download/TrafficPolice.exe"
+          } | ConvertTo-Json
+          Set-Content -Path dist\version.json -Value $manifest -Encoding UTF8
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/TrafficPolice.exe
+            dist/TrafficPolice-Setup.exe
+            dist/version.json

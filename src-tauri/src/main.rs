@@ -1,0 +1,245 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use std::sync::Arc;
+use tauri::{
+    menu::{Menu, MenuItem},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    Manager, State,
+};
+use tp_core::{
+    DashboardSnapshot, Direction, RuleAction, TrafficPoliceEngine, UpdateCheckResult,
+};
+
+struct AppState {
+    engine: Arc<TrafficPoliceEngine>,
+}
+
+#[tauri::command]
+fn get_snapshot(state: State<'_, AppState>) -> Result<DashboardSnapshot, String> {
+    state.engine.get_snapshot().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn set_group_rule(
+    state: State<'_, AppState>,
+    group_id: String,
+    direction: Direction,
+    action: RuleAction,
+) -> Result<DashboardSnapshot, String> {
+    state
+        .engine
+        .set_group_rule(&group_id, direction, action)
+        .map_err(|e| e.to_string())?;
+    state.engine.get_snapshot().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn set_exe_rule(
+    state: State<'_, AppState>,
+    exe_path: String,
+    direction: Direction,
+    action: Option<RuleAction>,
+) -> Result<DashboardSnapshot, String> {
+    state
+        .engine
+        .set_exe_rule(&exe_path, direction, action)
+        .map_err(|e| e.to_string())?;
+    state.engine.get_snapshot().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn resolve_ask(
+    state: State<'_, AppState>,
+    prompt_id: String,
+    action: RuleAction,
+) -> Result<DashboardSnapshot, String> {
+    state
+        .engine
+        .resolve_ask(&prompt_id, action)
+        .map_err(|e| e.to_string())?;
+    state.engine.get_snapshot().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn set_master_lockdown(
+    state: State<'_, AppState>,
+    enabled: bool,
+) -> Result<DashboardSnapshot, String> {
+    state
+        .engine
+        .set_master_lockdown(enabled)
+        .map_err(|e| e.to_string())?;
+    state.engine.get_snapshot().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn get_app_version() -> String {
+    env!("CARGO_PKG_VERSION").to_string()
+}
+
+#[tauri::command]
+fn set_update_source(state: State<'_, AppState>, source: Option<String>) -> Result<(), String> {
+    state
+        .engine
+        .set_update_source(source)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn check_for_update(
+    state: State<'_, AppState>,
+    source: Option<String>,
+) -> Result<UpdateCheckResult, String> {
+    state
+        .engine
+        .check_for_update(source)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn apply_self_update(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    source: Option<String>,
+) -> Result<String, String> {
+    let msg = state
+        .engine
+        .apply_self_update(source)
+        .map_err(|e| e.to_string())?;
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        app.exit(0);
+    });
+    Ok(msg)
+}
+
+#[tauri::command]
+fn check_and_stage_update(state: State<'_, AppState>) -> Result<UpdateCheckResult, String> {
+    state
+        .engine
+        .check_and_stage_update()
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn restart_with_staged_update(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let msg = state
+        .engine
+        .restart_with_staged_update()
+        .map_err(|e| e.to_string())?;
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        app.exit(0);
+    });
+    Ok(msg)
+}
+
+#[tauri::command]
+fn relaunch_as_admin(app: tauri::AppHandle) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows::core::PCWSTR;
+        use windows::Win32::UI::Shell::ShellExecuteW;
+        use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let verb: Vec<u16> = "runas\0".encode_utf16().collect();
+        let file: Vec<u16> = exe
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+
+        let res = unsafe {
+            ShellExecuteW(
+                None,
+                PCWSTR(verb.as_ptr()),
+                PCWSTR(file.as_ptr()),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+
+        if (res.0 as isize) <= 32 {
+            return Err("Elevation was cancelled or failed.".to_string());
+        }
+        app.exit(0);
+    }
+
+    Ok(())
+}
+
+fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
+    let show_item = MenuItem::with_id(app, "show", "Open TrafficPolice", true, None::<&str>)?;
+    let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&show_item, &quit_item])?;
+
+    let mut builder = TrayIconBuilder::new()
+        .menu(&menu)
+        .tooltip("TrafficPolice — Windows Firewall")
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            "show" => {
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.show();
+                    let _ = window.set_focus();
+                }
+            }
+            "quit" => {
+                app.exit(0);
+            }
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                let app = tray.app_handle();
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.show();
+                    let _ = window.set_focus();
+                }
+            }
+        });
+
+    if let Some(icon) = app.default_window_icon().cloned() {
+        builder = builder.icon(icon);
+    }
+
+    builder.build(app)?;
+    Ok(())
+}
+
+fn main() {
+    let engine = Arc::new(TrafficPoliceEngine::new().expect("Failed to initialize TrafficPoliceEngine"));
+
+    tauri::Builder::default()
+        .manage(AppState { engine })
+        .setup(|app| {
+            setup_tray(app)?;
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_snapshot,
+            set_group_rule,
+            set_exe_rule,
+            resolve_ask,
+            set_master_lockdown,
+            relaunch_as_admin,
+            get_app_version,
+            set_update_source,
+            check_for_update,
+            apply_self_update,
+            check_and_stage_update,
+            restart_with_staged_update
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running TrafficPolice");
+}

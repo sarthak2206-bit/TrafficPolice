@@ -1,0 +1,320 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TrafficPolice</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Bar -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="shield-badge" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+            <path d="M9 12l2 2 4-4"/>
+          </svg>
+        </div>
+        <div>
+          <div class="brand-name">TrafficPolice</div>
+          <div class="brand-tag" id="brandTag">Mica Clarity • Windows Firewall • by Sarthak</div>
+        </div>
+      </div>
+
+      <nav class="nav-tabs" role="tablist">
+        <button class="nav-tab active" data-tab="apps" onclick="switchTab('apps')">
+          Apps &amp; Firewall
+        </button>
+        <button class="nav-tab" data-tab="network" onclick="switchTab('network')">
+          Proxies &amp; Networks <span class="tab-badge" id="connBadge">0</span>
+        </button>
+      </nav>
+
+      <div class="top-actions">
+        <div class="lockdown-pill" id="lockdownPill" title="Immediately disable all incoming and outgoing traffic">
+          <div class="lockdown-label-group">
+            <span class="lockdown-title">Master Lockdown</span>
+            <span class="lockdown-state" id="lockdownStateText">Off</span>
+          </div>
+          <button
+            class="switch"
+            id="masterLockdownSwitch"
+            role="switch"
+            aria-checked="false"
+            aria-label="Master Lockdown"
+            onclick="toggleMasterLockdown()"
+          ></button>
+        </div>
+
+        <div class="version-pill" id="versionPill" title="Current version">v1.0.0</div>
+        <button class="btn-ghost" id="updateBtn" onclick="openUpdateModal()" title="Check for updates &amp; configure update source">
+          Check Update
+        </button>
+
+        <button class="btn-icon" id="refreshBtn" title="Refresh now" onclick="refreshSnapshot(true)">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="23 4 23 10 17 10"></polyline>
+            <polyline points="1 20 1 14 7 14"></polyline>
+            <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
+          </svg>
+        </button>
+
+        <button class="btn-ghost" id="themeToggleBtn" onclick="toggleTheme()" title="Toggle Light / Dark theme">
+          <span id="themeIcon">🌙</span>
+          <span id="themeLabel">Dark</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Elevation Banner -->
+    <div class="banner banner-elevation hidden" id="elevationBanner">
+      <div class="banner-left">
+        <span class="banner-dot dot-amber"></span>
+        <div>
+          <strong>Administrator Privileges Required:</strong>
+          <span>Running in read-only mode. Relaunch as Administrator to enforce Windows Firewall rules and Master Lockdown.</span>
+        </div>
+      </div>
+      <button class="btn-admin" onclick="relaunchAsAdmin()">Relaunch as Administrator</button>
+    </div>
+
+    <!-- Master Lockdown Active Banner -->
+    <div class="banner banner-lockdown hidden" id="lockdownBanner">
+      <div class="banner-left">
+        <span class="banner-dot dot-red pulse"></span>
+        <div>
+          <strong>MASTER LOCKDOWN ACTIVE:</strong>
+          <span>All incoming and outgoing network traffic is currently blocked across all apps.</span>
+        </div>
+      </div>
+      <button class="btn-unlock" onclick="setMasterLockdown(false)">Disable Lockdown</button>
+    </div>
+
+    <!-- Ask-to-Allow Prompt Queue -->
+    <section class="ask-queue hidden" id="askQueueSection">
+      <div class="ask-queue-header">
+        <span class="ask-queue-title">
+          <span class="banner-dot dot-amber pulse"></span>
+          Pending Connection Requests (<span id="askCount">0</span>)
+        </span>
+        <span class="ask-queue-sub">Apps in Ask mode are waiting for your decision</span>
+      </div>
+      <div class="ask-cards" id="askCards"></div>
+    </section>
+
+    <!-- View 1: Apps & Firewall -->
+    <main class="view-container" id="viewApps">
+      <div class="grid">
+        <section class="panel">
+          <div class="panel-header">
+            <div>
+              <div class="panel-title">Software &amp; App Permissions</div>
+              <div class="panel-sub">Expand any software group to control individual executables independently</div>
+            </div>
+            <div class="panel-controls">
+              <select class="category-select" id="categoryFilter" onchange="renderApps()" title="Filter by category">
+                <option value="all">All Categories</option>
+              </select>
+              <div class="filter-pills" id="filterPills">
+                <button class="filter-pill active" data-filter="all" onclick="setFilter('all')">All</button>
+                <button class="filter-pill" data-filter="running" onclick="setFilter('running')">Running</button>
+                <button class="filter-pill" data-filter="ask" onclick="setFilter('ask')">Ask</button>
+                <button class="filter-pill" data-filter="blocked" onclick="setFilter('blocked')">Blocked</button>
+              </div>
+              <input
+                class="search-input"
+                id="searchBox"
+                type="search"
+                placeholder="Search apps or .exe..."
+                oninput="renderApps()"
+              />
+            </div>
+          </div>
+
+          <div class="app-list" id="appList">
+            <div class="empty-state">Loading installed software and running processes...</div>
+          </div>
+        </section>
+
+        <!-- Right Side Shield Panel -->
+        <aside class="panel shield-card">
+          <div class="status-hero" id="statusHero">
+            <div class="hero-badge" id="heroBadge">SHIELD ACTIVE</div>
+            <div class="hero-title" id="heroTitle">TrafficPolice Guard</div>
+            <div class="hero-sub" id="heroSub">
+              Monitoring incoming and outgoing traffic per application.
+            </div>
+          </div>
+
+          <div class="stat-row">
+            <div class="stat-box">
+              <div class="stat-label">Software Groups</div>
+              <div class="stat-num" id="statGroups">0</div>
+            </div>
+            <div class="stat-box">
+              <div class="stat-label">Running Apps</div>
+              <div class="stat-num" id="statRunning">0</div>
+            </div>
+            <div class="stat-box">
+              <div class="stat-label">Active Sockets</div>
+              <div class="stat-num" id="statConns">0</div>
+            </div>
+            <div class="stat-box">
+              <div class="stat-label">Pending Asks</div>
+              <div class="stat-num" id="statAsks">0</div>
+            </div>
+          </div>
+
+          <div class="proxy-mini-card">
+            <div class="proxy-mini-header">
+              <span class="qt-title">System Proxy</span>
+              <span class="status-pill" id="miniProxyBadge">Checking...</span>
+            </div>
+            <div class="qt-sub" id="miniProxyDetail">Inspecting Windows &amp; WinHTTP settings</div>
+            <button class="btn-link" onclick="switchTab('network')">View Proxies &amp; Networks &rarr;</button>
+          </div>
+
+          <div class="legend-card">
+            <div class="legend-title">Rule Modes</div>
+            <div class="legend-item">
+              <span class="legend-chip chip-allow">Allow</span>
+              <span>Traffic permitted</span>
+            </div>
+            <div class="legend-item">
+              <span class="legend-chip chip-block">Block</span>
+              <span>Traffic dropped</span>
+            </div>
+            <div class="legend-item">
+              <span class="legend-chip chip-ask">Ask</span>
+              <span>Prompt on new connection</span>
+            </div>
+            <div class="legend-item">
+              <span class="legend-chip chip-inherit">Inherit</span>
+              <span>Child follows parent group</span>
+            </div>
+          </div>
+        </aside>
+      </div>
+    </main>
+
+    <!-- View 2: Proxies & Networks -->
+    <main class="view-container hidden" id="viewNetwork">
+      <div class="network-stack">
+        <!-- Proxy Configuration Panel -->
+        <section class="panel">
+          <div class="panel-header">
+            <div>
+              <div class="panel-title">Detected Proxy Configuration</div>
+              <div class="panel-sub">Windows Internet Settings, WinHTTP, and environment proxy variables</div>
+            </div>
+          </div>
+          <div class="proxy-grid" id="proxyGrid">
+            <div class="proxy-card">
+              <div class="proxy-card-label">Windows System Proxy</div>
+              <div class="proxy-card-value" id="proxySystemStatus">—</div>
+              <div class="proxy-card-meta" id="proxySystemServer"></div>
+              <div class="proxy-card-meta" id="proxySystemBypass"></div>
+            </div>
+            <div class="proxy-card">
+              <div class="proxy-card-label">WinHTTP Proxy</div>
+              <div class="proxy-card-value" id="proxyWinHttp">—</div>
+              <div class="proxy-card-meta">Service-level HTTP proxy (netsh winhttp)</div>
+            </div>
+            <div class="proxy-card">
+              <div class="proxy-card-label">Environment Variables</div>
+              <div class="proxy-card-value" id="proxyEnvCount">None detected</div>
+              <div class="proxy-card-meta" id="proxyEnvList">HTTP_PROXY / HTTPS_PROXY / ALL_PROXY</div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Active Connections Table -->
+        <section class="panel">
+          <div class="panel-header">
+            <div>
+              <div class="panel-title">Active Network Connections</div>
+              <div class="panel-sub">Live TCP &amp; UDP endpoints mapped to applications and executables</div>
+            </div>
+            <div class="panel-controls">
+              <input
+                class="search-input"
+                id="netSearchBox"
+                type="search"
+                placeholder="Filter by app, IP, port, TCP/UDP..."
+                oninput="renderNetwork()"
+              />
+            </div>
+          </div>
+
+          <div class="table-wrap">
+            <table class="net-table">
+              <thead>
+                <tr>
+                  <th>Application / Executable</th>
+                  <th>PID</th>
+                  <th>Protocol</th>
+                  <th>Local Endpoint</th>
+                  <th>Remote Endpoint</th>
+                  <th>State</th>
+                </tr>
+              </thead>
+              <tbody id="netTableBody">
+                <tr><td colspan="6" class="empty-cell">No active connections detected.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <!-- Self-Update Modal -->
+  <div class="modal-backdrop hidden" id="updateModal" onclick="if (event.target === this) closeUpdateModal()">
+    <div class="modal-card" role="dialog" aria-labelledby="updateModalTitle">
+      <div class="modal-header">
+        <div>
+          <div class="modal-title" id="updateModalTitle">Software Update</div>
+          <div class="modal-sub">Current version: <strong id="modalCurrentVersion">v1.0.0</strong></div>
+        </div>
+        <button class="btn-icon" onclick="closeUpdateModal()" aria-label="Close">✕</button>
+      </div>
+
+      <div class="modal-body">
+        <div class="update-status-box" id="updateStatusBox">
+          <div class="update-status-title" id="updateStatusTitle">Checking for updates...</div>
+          <div class="update-status-msg" id="updateStatusMsg">Please wait while TrafficPolice checks for a newer release.</div>
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <button class="btn-ghost" id="checkUpdateNowBtn" onclick="runCheckAndStageUpdate()">Check Again</button>
+        <button class="btn-allow hidden" id="applyUpdateBtn" onclick="runRestartWithStagedUpdate()">Click here to restart the app</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast feedback -->
+  <div class="toast hidden" id="toast"></div>
+
+  <script src="app.js"></script>
+  <script>
+    if (typeof refreshSnapshot === 'undefined') {
+      fetch('app.js')
+        .then(function (r) { return r.text(); })
+        .then(function (code) {
+          (0, eval)(code);
+          initTheme();
+          loadAppVersion();
+          refreshSnapshot(false);
+          state.pollTimer = setInterval(function () { refreshSnapshot(false); }, 2000);
+        })
+        .catch(function (err) {
+          var el = document.getElementById('appList');
+          if (el) el.textContent = 'Failed to initialize UI: ' + err;
+        });
+    }
+  </script>
+</body>
+</html>

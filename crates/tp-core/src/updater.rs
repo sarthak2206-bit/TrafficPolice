@@ -1,0 +1,338 @@
+use std::fs::{self, File};
+use std::io::Read;
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use serde::{Deserialize, Serialize};
+
+use crate::models::UpdateCheckResult;
+
+pub const DEFAULT_UPDATE_URL: &str =
+    "https://github.com/sarthak2206-bit/assteroid_destroyer/releases/latest/download/version.json";
+
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const DETACHED_PROCESS: u32 = 0x0000_0008;
+
+#[derive(Debug, thiserror::Error)]
+pub enum UpdaterError {
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("JSON parse error: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("Update error: {0}")]
+    Message(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateManifest {
+    pub version: String,
+    pub url: String,
+}
+
+pub fn parse_manifest(raw: &str) -> Result<UpdateManifest, UpdaterError> {
+    Ok(serde_json::from_str(raw.trim())?)
+}
+
+fn parse_semver_tuple(v: &str) -> Option<(u64, u64, u64)> {
+    let cleaned = v.trim().trim_start_matches(['v', 'V']);
+    let core = cleaned.split('-').next().unwrap_or(cleaned);
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse::<u64>().ok()?;
+    let minor = parts.next().unwrap_or("0").parse::<u64>().ok()?;
+    let patch = parts.next().unwrap_or("0").parse::<u64>().ok()?;
+    Some((major, minor, patch))
+}
+
+pub fn is_newer_version(remote: &str, current: &str) -> bool {
+    match (parse_semver_tuple(remote), parse_semver_tuple(current)) {
+        (Some(r), Some(c)) => r > c,
+        _ => remote.trim() != current.trim(),
+    }
+}
+
+pub fn verify_pe_binary(path: &Path) -> Result<(), UpdaterError> {
+    let meta = fs::metadata(path)?;
+    if meta.len() < 64 {
+        return Err(UpdaterError::Message(
+            "Downloaded binary is too small to be a valid executable.".into(),
+        ));
+    }
+    let mut file = File::open(path)?;
+    let mut magic = [0u8; 2];
+    file.read_exact(&mut magic)?;
+    if &magic != b"MZ" {
+        return Err(UpdaterError::Message(
+            "Downloaded file is not a valid Windows PE executable (missing MZ header).".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Deletes any leftover `<exe_name>.old` next to `dir`.
+pub fn cleanup_old_binary_in(dir: &Path, exe_name: &str) -> bool {
+    let old_path = dir.join(format!("{exe_name}.old"));
+    if old_path.exists() {
+        fs::remove_file(&old_path).is_ok()
+    } else {
+        false
+    }
+}
+
+/// Deletes any leftover `TrafficPolice.exe.old` (or `<current_exe>.old`) next to `current_exe()`.
+pub fn cleanup_old_binary() {
+    if let Ok(exe) = std::env::current_exe() {
+        if let (Some(dir), Some(name)) = (exe.parent(), exe.file_name().and_then(|n| n.to_str())) {
+            cleanup_old_binary_in(dir, name);
+        }
+    }
+}
+
+fn is_http_url(s: &str) -> bool {
+    let low = s.trim().to_ascii_lowercase();
+    low.starts_with("http://") || low.starts_with("https://")
+}
+
+fn fetch_url_text(url: &str) -> Result<String, UpdaterError> {
+    let out = Command::new("curl.exe")
+        .args(["-fsSL", "--max-time", "15", url])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(UpdaterError::Message(format!(
+            "Failed to fetch {url}: {err}"
+        )));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).to_string())
+}
+
+fn download_url_file(url: &str, dest: &Path) -> Result<(), UpdaterError> {
+    let dest_str = dest.to_string_lossy().to_string();
+    let out = Command::new("curl.exe")
+        .args(["-fsSL", "--max-time", "60", "-o", &dest_str, url])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(UpdaterError::Message(format!(
+            "Failed to download {url}: {err}"
+        )));
+    }
+    Ok(())
+}
+
+fn head_url_ok(url: &str) -> Result<(), UpdaterError> {
+    let out = Command::new("curl.exe")
+        .args(["-fsSIL", "--max-time", "15", url])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(UpdaterError::Message(format!(
+            "Remote binary unreachable at {url}: {err}"
+        )));
+    }
+    Ok(())
+}
+
+fn resolve_manifest_target(manifest_source: &str, target_url: &str) -> String {
+    if is_http_url(target_url) || Path::new(target_url).is_absolute() {
+        return target_url.to_string();
+    }
+    if is_http_url(manifest_source) {
+        if let Some((base, _)) = manifest_source.rsplit_once('/') {
+            return format!("{base}/{target_url}");
+        }
+    } else if let Some(parent) = Path::new(manifest_source).parent() {
+        return parent.join(target_url).to_string_lossy().to_string();
+    }
+    target_url.to_string()
+}
+
+/// Checks an HTTP/HTTPS URL or local/UNC path (either a `.json` manifest or `.exe` binary) for an update.
+pub fn check_for_update(source: &str, current_version: &str) -> Result<UpdateCheckResult, UpdaterError> {
+    let trimmed = source.trim();
+    if trimmed.is_empty() {
+        return Ok(UpdateCheckResult {
+            current_version: current_version.to_string(),
+            available: false,
+            staged: false,
+            remote_version: None,
+            source: String::new(),
+            message: "No update source configured.".to_string(),
+        });
+    }
+
+    let is_json = trimmed.to_ascii_lowercase().ends_with(".json");
+
+    if is_http_url(trimmed) {
+        if is_json {
+            let body = fetch_url_text(trimmed)?;
+            let manifest = parse_manifest(&body)?;
+            let available = is_newer_version(&manifest.version, current_version);
+            let msg = if available {
+                format!("Update v{} is available.", manifest.version)
+            } else {
+                format!("Up to date (v{current_version}).")
+            };
+            return Ok(UpdateCheckResult {
+                current_version: current_version.to_string(),
+                available,
+                staged: false,
+                remote_version: Some(manifest.version),
+                source: trimmed.to_string(),
+                message: msg,
+            });
+        } else {
+            head_url_ok(trimmed)?;
+            return Ok(UpdateCheckResult {
+                current_version: current_version.to_string(),
+                available: true,
+                staged: false,
+                remote_version: None,
+                source: trimmed.to_string(),
+                message: "Remote executable is reachable and ready to apply.".to_string(),
+            });
+        }
+    }
+
+    let path = Path::new(trimmed);
+    if !path.is_file() {
+        return Err(UpdaterError::Message(format!(
+            "Update source not found: {trimmed}"
+        )));
+    }
+
+    if is_json {
+        let body = fs::read_to_string(path)?;
+        let manifest = parse_manifest(&body)?;
+        let available = is_newer_version(&manifest.version, current_version);
+        let msg = if available {
+            format!("Update v{} is available.", manifest.version)
+        } else {
+            format!("Up to date (v{current_version}).")
+        };
+        Ok(UpdateCheckResult {
+            current_version: current_version.to_string(),
+            available,
+            staged: false,
+            remote_version: Some(manifest.version),
+            source: trimmed.to_string(),
+            message: msg,
+        })
+    } else {
+        verify_pe_binary(path)?;
+        Ok(UpdateCheckResult {
+            current_version: current_version.to_string(),
+            available: true,
+            staged: false,
+            remote_version: None,
+            source: trimmed.to_string(),
+            message: "Local/UNC update binary verified and ready.".to_string(),
+        })
+    }
+}
+
+fn current_exe_paths() -> Result<(PathBuf, PathBuf, PathBuf), UpdaterError> {
+    let current_exe = std::env::current_exe()?;
+    let exe_dir = current_exe
+        .parent()
+        .ok_or_else(|| UpdaterError::Message("Cannot determine executable directory.".into()))?;
+    let exe_name = current_exe
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| UpdaterError::Message("Cannot determine executable filename.".into()))?;
+    let new_path = exe_dir.join(format!("{exe_name}.new"));
+    let old_path = exe_dir.join(format!("{exe_name}.old"));
+    Ok((current_exe, new_path, old_path))
+}
+
+/// Downloads/copies the update binary to `<exe>.new` and verifies its PE `MZ` header.
+pub fn stage_update_binary(source: &str) -> Result<PathBuf, UpdaterError> {
+    let trimmed = source.trim();
+    if trimmed.is_empty() {
+        return Err(UpdaterError::Message("No update source configured.".into()));
+    }
+
+    let binary_source = if trimmed.to_ascii_lowercase().ends_with(".json") {
+        let raw = if is_http_url(trimmed) {
+            fetch_url_text(trimmed)?
+        } else {
+            fs::read_to_string(trimmed)?
+        };
+        let manifest = parse_manifest(&raw)?;
+        resolve_manifest_target(trimmed, &manifest.url)
+    } else {
+        trimmed.to_string()
+    };
+
+    let (_current_exe, new_path, _old_path) = current_exe_paths()?;
+
+    if is_http_url(&binary_source) {
+        download_url_file(&binary_source, &new_path)?;
+    } else {
+        let src_path = Path::new(&binary_source);
+        if !src_path.is_file() {
+            return Err(UpdaterError::Message(format!(
+                "Update binary not found: {binary_source}"
+            )));
+        }
+        fs::copy(src_path, &new_path)?;
+    }
+
+    if let Err(e) = verify_pe_binary(&new_path) {
+        let _ = fs::remove_file(&new_path);
+        return Err(e);
+    }
+
+    Ok(new_path)
+}
+
+/// Checks for an update and, if a newer version is available, downloads and stages `TrafficPolice.exe.new`.
+pub fn check_and_stage_update(
+    source: &str,
+    current_version: &str,
+) -> Result<UpdateCheckResult, UpdaterError> {
+    let mut res = check_for_update(source, current_version)?;
+    if !res.available {
+        return Ok(res);
+    }
+    stage_update_binary(source)?;
+    res.staged = true;
+    res.message = "Your app has been updated".to_string();
+    Ok(res)
+}
+
+/// Spawns a detached helper to swap `TrafficPolice.exe` -> `.old`, `.new` -> `.exe`, and relaunch.
+pub fn restart_with_staged_update() -> Result<String, UpdaterError> {
+    let (current_exe, new_path, old_path) = current_exe_paths()?;
+    if !new_path.is_file() {
+        return Err(UpdaterError::Message(
+            "No staged update binary found.".into(),
+        ));
+    }
+    verify_pe_binary(&new_path)?;
+
+    let cur_s = current_exe.to_string_lossy();
+    let new_s = new_path.to_string_lossy();
+    let old_s = old_path.to_string_lossy();
+
+    let script = format!(
+        "ping 127.0.0.1 -n 2 > nul & del /f /q \"{old_s}\" > nul 2>&1 & move /y \"{cur_s}\" \"{old_s}\" > nul & move /y \"{new_s}\" \"{cur_s}\" > nul & start \"\" \"{cur_s}\""
+    );
+
+    Command::new("cmd.exe")
+        .args(["/C", &script])
+        .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
+        .spawn()?;
+
+    Ok(format!("Update staged at {}; restarting...", new_path.display()))
+}
+
+/// Downloads/copies the update binary to `<exe>.new`, verifies its PE `MZ` header,
+/// and spawns a detached helper to swap `TrafficPolice.exe` -> `.old`, `.new` -> `.exe`, and relaunch.
+pub fn apply_self_update(source: &str) -> Result<String, UpdaterError> {
+    stage_update_binary(source)?;
+    restart_with_staged_update()
+}
