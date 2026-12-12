@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 
 /// Action applied to network traffic for a software group or child executable.
@@ -118,4 +120,24 @@ pub struct UpdateCheckResult {
     pub remote_version: Option<String>,
     pub source: String,
     pub message: String,
+}
+
+/// Lightweight per-group telemetry snapshot for 100ms live UI patching.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GroupTelemetry {
+    pub active_connections_count: usize,
+    pub running_count: usize,
+    pub bytes_total: u64,
+    pub current_kbps: f64,
+    pub traffic_history_kbps: Vec<f64>,
+}
+
+/// Lightweight system + per-group telemetry snapshot for 100ms (10 Hz) polling.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LiveTelemetry {
+    pub total_active_connections: usize,
+    pub total_rx_kbps: f64,
+    pub total_tx_kbps: f64,
+    pub total_history_kbps: Vec<f64>,
+    pub groups: HashMap<String, GroupTelemetry>,
 }

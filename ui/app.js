@@ -2,12 +2,14 @@
 
 const state = {
   snapshot: null,
-  appVersion: '1.0.3',
+  appVersion: '1.0.4',
   activeTab: 'firewall',
   filter: 'all',
   expandedGroups: new Set(),
   pollTimer: null,
+  telemetryTimer: null,
   isPolling: false,
+  telemetryInFlight: false,
   mutationEpoch: 0,
   pendingKeys: new Set(),
   connHistory: [],
@@ -756,7 +758,7 @@ function renderGroupRow(g) {
   const hasTraffic = latestKbps > 0.05 || (g.active_connections_count || 0) > 0;
 
   return `
-    <div class="group-block">
+    <div class="group-block" data-group-id="${escAttr(g.id)}">
       <div class="group-row">
         <div class="group-left" onclick="toggleGroupExpand('${escAttr(g.id)}')">
           <button
@@ -774,7 +776,7 @@ function renderGroupRow(g) {
               <span class="group-title">${esc(g.name)}</span>
               ${g.category ? `<span class="meta-badge category">${esc(g.category)}</span>` : ''}
               <span class="meta-badge">${children.length}.exe</span>
-              ${runningChildren > 0 ? `<span class="meta-badge running">Running (${runningChildren})</span>` : ''}
+              <span class="meta-badge running tp-group-running ${runningChildren > 0 ? '' : 'hidden'}">Running (${runningChildren})</span>
             </div>
             <div class="group-sub" title="${escAttr(g.install_location || '')}">${esc(subParts.join(' • '))}</div>
           </div>
@@ -790,10 +792,10 @@ function renderGroupRow(g) {
 
         <div class="conn-cell">
           <div class="conn-stack">
-            <span><span class="conn-num">${g.active_connections_count || 0}</span> <span class="conn-unit">conn</span></span>
-            <span class="conn-rate">${latestKbps > 0.05 ? formatRate(latestKbps) : (g.bytes_total > 0 ? formatBytes(g.bytes_total) : '0 KB/s')}</span>
+            <span><span class="conn-num tp-group-conns">${g.active_connections_count || 0}</span> <span class="conn-unit">conn</span></span>
+            <span class="conn-rate tp-group-rate">${latestKbps > 0.05 ? formatRate(latestKbps) : (g.bytes_total > 0 ? formatBytes(g.bytes_total) : '0 KB/s')}</span>
           </div>
-          <svg class="row-sparkline" viewBox="0 0 56 18" preserveAspectRatio="none">
+          <svg class="row-sparkline tp-group-sparkline" viewBox="0 0 56 18" preserveAspectRatio="none">
             <polyline fill="none" stroke="${hasTraffic ? '#3b82f6' : '#475569'}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" points="${sparkPts}"></polyline>
           </svg>
         </div>
@@ -1204,14 +1206,23 @@ function mockInvoke(cmd, args) {
     showToast('Relaunch as Admin is only available in the desktop app.');
     return null;
   }
-  if (cmd === 'get_app_version') return '1.0.3';
+  if (cmd === 'get_app_version') return '1.0.4';
+  if (cmd === 'get_live_telemetry') {
+    return {
+      total_active_connections: mockState.total_active_connections,
+      total_rx_kbps: 12.4,
+      total_tx_kbps: 3.1,
+      total_history_kbps: [4, 7, 12, 9, 15, 11, 14, 15.5],
+      groups: {},
+    };
+  }
   if (cmd === 'check_and_stage_update') {
     return {
-      current_version: '1.0.3',
+      current_version: '1.0.4',
       available: false,
       remote_version: null,
       source: '',
-      message: "You're up to date (v1.0.3)",
+      message: "You're up to date (v1.0.4)",
     };
   }
   if (cmd === 'restart_with_staged_update') {
@@ -1220,11 +1231,78 @@ function mockInvoke(cmd, args) {
   return null;
 }
 
+// ---------- 100ms Real-Time Telemetry Patching ----------
+async function pollLiveTelemetry() {
+  if (state.telemetryInFlight || !state.snapshot) return;
+  state.telemetryInFlight = true;
+  try {
+    const t = await tauriInvoke('get_live_telemetry');
+    if (!t) return;
+
+    const connsEl = document.getElementById('statConns');
+    if (connsEl) connsEl.textContent = String(t.total_active_connections || 0);
+    const badgeEl = document.getElementById('connBadge');
+    if (badgeEl) badgeEl.textContent = String(t.total_active_connections || 0);
+
+    const tpEl = document.getElementById('statThroughput');
+    if (tpEl) {
+      tpEl.textContent = `↓ ${formatRate(t.total_rx_kbps)} • ↑ ${formatRate(t.total_tx_kbps)}`;
+    }
+
+    const totalSvg = document.getElementById('totalSparkline');
+    if (totalSvg && t.total_history_kbps && t.total_history_kbps.length >= 2) {
+      const pts = buildSparklinePoints(t.total_history_kbps, 88, 26);
+      const poly = totalSvg.querySelector('polyline');
+      if (poly) poly.setAttribute('points', pts);
+    }
+
+    if (state.activeTab === 'firewall' && t.groups) {
+      document.querySelectorAll('.group-block[data-group-id]').forEach((block) => {
+        const gid = block.getAttribute('data-group-id');
+        const gt = t.groups[gid];
+        if (!gt) return;
+
+        const runEl = block.querySelector('.tp-group-running');
+        if (runEl) {
+          if (gt.running_count > 0) {
+            runEl.textContent = `Running (${gt.running_count})`;
+            runEl.classList.remove('hidden');
+          } else {
+            runEl.classList.add('hidden');
+          }
+        }
+
+        const cEl = block.querySelector('.tp-group-conns');
+        if (cEl) cEl.textContent = String(gt.active_connections_count || 0);
+
+        const rEl = block.querySelector('.tp-group-rate');
+        if (rEl) {
+          rEl.textContent = gt.current_kbps > 0.05
+            ? formatRate(gt.current_kbps)
+            : (gt.bytes_total > 0 ? formatBytes(gt.bytes_total) : '0 KB/s');
+        }
+
+        const svgEl = block.querySelector('.tp-group-sparkline polyline');
+        if (svgEl && gt.traffic_history_kbps && gt.traffic_history_kbps.length >= 2) {
+          svgEl.setAttribute('points', buildSparklinePoints(gt.traffic_history_kbps, 56, 18));
+          const active = gt.current_kbps > 0.05 || (gt.active_connections_count || 0) > 0;
+          svgEl.setAttribute('stroke', active ? '#3b82f6' : '#475569');
+        }
+      });
+    }
+  } catch (_) {
+    // Ignore transient telemetry errors
+  } finally {
+    state.telemetryInFlight = false;
+  }
+}
+
 // ---------- Boot ----------
 window.addEventListener('DOMContentLoaded', () => {
   initTheme();
   initDotMatrix();
   loadAppVersion();
   refreshSnapshot(false);
-  state.pollTimer = setInterval(() => refreshSnapshot(false), 2000);
+  state.pollTimer = setInterval(() => refreshSnapshot(false), 5000);
+  state.telemetryTimer = setInterval(() => pollLiveTelemetry(), 100);
 });

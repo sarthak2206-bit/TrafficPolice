@@ -8,7 +8,7 @@ use tauri::{
     Manager, State,
 };
 use tp_core::{
-    DashboardSnapshot, Direction, RuleAction, TrafficPoliceEngine, UpdateCheckResult,
+    DashboardSnapshot, Direction, LiveTelemetry, RuleAction, TrafficPoliceEngine, UpdateCheckResult,
 };
 
 struct AppState {
@@ -18,6 +18,11 @@ struct AppState {
 #[tauri::command]
 fn get_snapshot(state: State<'_, AppState>) -> Result<DashboardSnapshot, String> {
     state.engine.get_snapshot().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn get_live_telemetry(state: State<'_, AppState>) -> Result<LiveTelemetry, String> {
+    state.engine.get_live_telemetry().map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -207,7 +212,7 @@ fn relaunch_as_admin(app: tauri::AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
+fn setup_tray(app: &tauri::App, app_icon: Option<tauri::image::Image<'static>>) -> tauri::Result<()> {
     let show_item = MenuItem::with_id(app, "show", "Show TrafficPolice", true, None::<&str>)?;
     let quit_item = MenuItem::with_id(app, "quit", "Quit TrafficPolice", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&show_item, &quit_item])?;
@@ -242,7 +247,7 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
             }
         });
 
-    if let Some(icon) = app.default_window_icon().cloned() {
+    if let Some(icon) = app_icon.or_else(|| app.default_window_icon().cloned()) {
         builder = builder.icon(icon);
     }
 
@@ -257,9 +262,13 @@ fn main() {
     tauri::Builder::default()
         .manage(AppState { engine })
         .setup(move |app| {
-            setup_tray(app)?;
-            if !start_minimized {
-                if let Some(window) = app.get_webview_window("main") {
+            let app_icon = tauri::image::Image::from_bytes(include_bytes!("../icons/icon.png")).ok();
+            setup_tray(app, app_icon.clone())?;
+            if let Some(window) = app.get_webview_window("main") {
+                if let Some(icon) = app_icon {
+                    let _ = window.set_icon(icon);
+                }
+                if !start_minimized {
                     let _ = window.show();
                     let _ = window.set_focus();
                 }
@@ -274,6 +283,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             get_snapshot,
+            get_live_telemetry,
             set_group_rule,
             set_exe_rule,
             resolve_ask,

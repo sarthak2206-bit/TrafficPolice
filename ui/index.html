@@ -97,7 +97,7 @@
             <span id="firewallStatusText">Firewall: Active</span>
           </div>
 
-          <span class="version-pill" id="versionPill">v1.0.3</span>
+          <span class="version-pill" id="versionPill">v1.0.4</span>
 
           <button class="btn-icon" id="refreshBtn" title="Refresh now" onclick="refreshSnapshot(true)">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -372,7 +372,7 @@
           <div class="setting-row">
             <div>
               <div class="setting-title">Software Updates</div>
-              <div class="setting-sub">Current installed version: <strong id="settingsVersion">v1.0.3</strong></div>
+              <div class="setting-sub">Current installed version: <strong id="settingsVersion">v1.0.4</strong></div>
             </div>
             <button class="btn-ghost" onclick="openUpdateModal()">Check for Updates</button>
           </div>
@@ -385,7 +385,7 @@
           <div class="about-hero">
             <img src="logo.svg" class="about-logo" alt="TrafficPolice" />
             <div>
-              <div class="about-title">TrafficPolice <span class="version-pill" id="aboutVersion">v1.0.3</span></div>
+              <div class="about-title">TrafficPolice <span class="version-pill" id="aboutVersion">v1.0.4</span></div>
               <div class="about-author">Developed by <strong>Sarthak</strong></div>
             </div>
           </div>
@@ -404,7 +404,7 @@
       <div class="modal-header">
         <div>
           <div class="modal-title" id="updateModalTitle">Software Update</div>
-          <div class="modal-sub">Current version: <strong id="modalCurrentVersion">v1.0.3</strong></div>
+          <div class="modal-sub">Current version: <strong id="modalCurrentVersion">v1.0.4</strong></div>
         </div>
         <button class="btn-icon" onclick="closeUpdateModal()" aria-label="Close">✕</button>
       </div>
@@ -437,7 +437,8 @@
           initDotMatrix();
           loadAppVersion();
           refreshSnapshot(false);
-          state.pollTimer = setInterval(function () { refreshSnapshot(false); }, 2000);
+          state.pollTimer = setInterval(function () { refreshSnapshot(false); }, 5000);
+          state.telemetryTimer = setInterval(function () { pollLiveTelemetry(); }, 100);
         })
         .catch(function (err) {
           var el = document.getElementById('appList');

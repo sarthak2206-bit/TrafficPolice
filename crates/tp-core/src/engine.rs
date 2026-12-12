@@ -2,18 +2,20 @@ use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
 use crate::autostart;
 use crate::discovery::{
-    discover_software_groups, infer_category, normalize_path, stable_id, DiscoveredGroup,
+    discover_installed_apps, enumerate_running_processes, group_apps_and_processes,
+    infer_category, normalize_path, stable_id, DiscoveredGroup, InstalledApp,
 };
 use crate::firewall::{self, FirewallError};
 use crate::icons::IconCache;
 use crate::models::{
-    AskPrompt, ChildExecutable, ConnectionInfo, DashboardSnapshot, Direction, RuleAction,
-    SoftwareGroup, UpdateCheckResult,
+    AskPrompt, ChildExecutable, ConnectionInfo, DashboardSnapshot, Direction, GroupTelemetry,
+    LiveTelemetry, RuleAction, SoftwareGroup, UpdateCheckResult,
 };
 use crate::net_monitor::{
     detect_proxies, get_active_connections, read_process_io_bytes, AskTracker, BandwidthTracker,
@@ -73,6 +75,8 @@ pub struct PersistedRules {
 struct EngineState {
     data_dir: PathBuf,
     rules: PersistedRules,
+    cached_installed: Vec<InstalledApp>,
+    last_installed_scan: Option<Instant>,
     last_groups: Vec<DiscoveredGroup>,
     pending_asks: Vec<AskPrompt>,
     ask_tracker: AskTracker,
@@ -159,6 +163,8 @@ impl TrafficPoliceEngine {
             state: Mutex::new(EngineState {
                 data_dir,
                 rules,
+                cached_installed: Vec::new(),
+                last_installed_scan: None,
                 last_groups: Vec::new(),
                 pending_asks: Vec::new(),
                 ask_tracker: AskTracker::new(),
@@ -176,9 +182,25 @@ impl TrafficPoliceEngine {
         Ok(())
     }
 
+    fn discover_groups_cached(state: &mut EngineState) -> Vec<DiscoveredGroup> {
+        const REGISTRY_CACHE_TTL: Duration = Duration::from_secs(15);
+        let needs_scan = state
+            .last_installed_scan
+            .is_none_or(|t| t.elapsed() >= REGISTRY_CACHE_TTL);
+        if needs_scan {
+            state.cached_installed = discover_installed_apps();
+            state.last_installed_scan = Some(Instant::now());
+        }
+        let running = enumerate_running_processes();
+        group_apps_and_processes(&state.cached_installed, &running)
+    }
+
     /// Generates a fresh snapshot of installed/running software, active connections, proxies, and pending asks.
     pub fn get_snapshot(&self) -> Result<DashboardSnapshot, TpError> {
-        let discovered = discover_software_groups();
+        let discovered = {
+            let mut state = self.state.lock().map_err(|_| TpError::LockPoisoned)?;
+            Self::discover_groups_cached(&mut state)
+        };
         let mut pid_to_exe = HashMap::new();
         for grp in &discovered {
             for exe in &grp.executables {
@@ -385,6 +407,108 @@ impl TrafficPoliceEngine {
             total_rx_kbps,
             total_tx_kbps,
             total_history_kbps,
+        })
+    }
+
+    /// Lightweight 100ms (10 Hz) telemetry endpoint using cached Registry discovery.
+    pub fn get_live_telemetry(&self) -> Result<LiveTelemetry, TpError> {
+        let discovered = {
+            let mut state = self.state.lock().map_err(|_| TpError::LockPoisoned)?;
+            Self::discover_groups_cached(&mut state)
+        };
+
+        let mut pid_to_exe = HashMap::new();
+        for grp in &discovered {
+            for exe in &grp.executables {
+                for &pid in &exe.pids {
+                    pid_to_exe.insert(pid, exe.exe_path.clone());
+                }
+            }
+        }
+
+        let connections = get_active_connections(&pid_to_exe);
+        let mut conns_by_exe: HashMap<String, usize> = HashMap::new();
+        let mut unmapped_by_pid: HashMap<u32, usize> = HashMap::new();
+        for conn in &connections {
+            if !conn.exe_path.is_empty() {
+                *conns_by_exe.entry(normalize_path(&conn.exe_path)).or_insert(0) += 1;
+            } else {
+                *unmapped_by_pid.entry(conn.pid).or_insert(0) += 1;
+            }
+        }
+
+        let mut state = self.state.lock().map_err(|_| TpError::LockPoisoned)?;
+        let (total_rx_kbps, total_tx_kbps, total_history_kbps, elapsed_secs) =
+            state.bandwidth_tracker.sample_system();
+
+        let mut pid_bytes: HashMap<u32, u64> = HashMap::new();
+        for grp in &discovered {
+            for exe in &grp.executables {
+                for &pid in &exe.pids {
+                    pid_bytes
+                        .entry(pid)
+                        .or_insert_with(|| read_process_io_bytes(pid).unwrap_or(0));
+                }
+            }
+        }
+
+        let mut groups = HashMap::with_capacity(discovered.len() + unmapped_by_pid.len());
+        for grp in &discovered {
+            let mut active_connections_count = 0usize;
+            let mut running_count = 0usize;
+            let mut bytes_total = 0u64;
+
+            for exe in &grp.executables {
+                let norm = normalize_path(&exe.exe_path);
+                active_connections_count += conns_by_exe.get(&norm).copied().unwrap_or(0);
+                if !exe.pids.is_empty() {
+                    running_count += 1;
+                    for &pid in &exe.pids {
+                        bytes_total =
+                            bytes_total.saturating_add(pid_bytes.get(&pid).copied().unwrap_or(0));
+                    }
+                }
+            }
+
+            let traffic_history_kbps =
+                state
+                    .bandwidth_tracker
+                    .sample_group(&grp.id, bytes_total, elapsed_secs);
+            let current_kbps = traffic_history_kbps.last().copied().unwrap_or(0.0);
+
+            groups.insert(
+                grp.id.clone(),
+                GroupTelemetry {
+                    active_connections_count,
+                    running_count,
+                    bytes_total,
+                    current_kbps,
+                    traffic_history_kbps,
+                },
+            );
+        }
+
+        for (pid, count) in unmapped_by_pid {
+            let pseudo_path = format!("system://pid/{pid}");
+            let grp_id = stable_id("grp", &pseudo_path);
+            groups.insert(
+                grp_id,
+                GroupTelemetry {
+                    active_connections_count: count,
+                    running_count: 1,
+                    bytes_total: 0,
+                    current_kbps: 0.0,
+                    traffic_history_kbps: vec![0.0],
+                },
+            );
+        }
+
+        Ok(LiveTelemetry {
+            total_active_connections: connections.len(),
+            total_rx_kbps,
+            total_tx_kbps,
+            total_history_kbps,
+            groups,
         })
     }
 

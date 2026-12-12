@@ -566,7 +566,7 @@ impl BandwidthTracker {
         let (mut rx_kbps, mut tx_kbps) = (0.0, 0.0);
         if let Some((cur_in, cur_out)) = read_system_if_octets() {
             if let Some((prev_in, prev_out)) = self.last_sys_octets {
-                if elapsed > 0.1 {
+                if elapsed > 0.02 {
                     let d_in = cur_in.saturating_sub(prev_in) as f64;
                     let d_out = cur_out.saturating_sub(prev_out) as f64;
                     rx_kbps = (d_in / elapsed / 1024.0).clamp(0.0, 10_000_000.0);
@@ -595,7 +595,7 @@ impl BandwidthTracker {
     pub fn sample_group(&mut self, group_id: &str, current_bytes: u64, elapsed_secs: f64) -> Vec<f64> {
         let mut kbps = 0.0;
         if let Some(&prev_bytes) = self.last_group_bytes.get(group_id) {
-            if elapsed_secs > 0.1 && current_bytes >= prev_bytes {
+            if elapsed_secs > 0.02 && current_bytes >= prev_bytes {
                 let delta = (current_bytes - prev_bytes) as f64;
                 kbps = (delta / elapsed_secs / 1024.0).clamp(0.0, 10_000_000.0);
             }
