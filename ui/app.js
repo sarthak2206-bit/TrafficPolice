@@ -1,8 +1,8 @@
 // TrafficPolice v1.0.2 — Obsidian Dot-Matrix + Mica Clarity Frontend
 
-const state = {
+var state = {
   snapshot: null,
-  appVersion: '1.0.5',
+  appVersion: '1.0.6',
   activeTab: 'firewall',
   filter: 'all',
   sortKey: 'traffic',
@@ -1442,11 +1442,15 @@ async function pollLiveTelemetry() {
 }
 
 // ---------- Boot ----------
-window.addEventListener('DOMContentLoaded', () => {
+function bootTrafficPolice() {
+  if (state._booted) return;
+  state._booted = true;
   initTheme();
   initDotMatrix();
   loadAppVersion();
   refreshSnapshot(false);
   state.pollTimer = setInterval(() => refreshSnapshot(false), 5000);
   state.telemetryTimer = setInterval(() => pollLiveTelemetry(), 100);
-});
+}
+
+window.addEventListener('DOMContentLoaded', bootTrafficPolice);

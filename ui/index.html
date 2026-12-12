@@ -444,12 +444,7 @@
         .then(function (r) { return r.text(); })
         .then(function (code) {
           (0, eval)(code);
-          initTheme();
-          initDotMatrix();
-          loadAppVersion();
-          refreshSnapshot(false);
-          state.pollTimer = setInterval(function () { refreshSnapshot(false); }, 5000);
-          state.telemetryTimer = setInterval(function () { pollLiveTelemetry(); }, 100);
+          bootTrafficPolice();
         })
         .catch(function (err) {
           var el = document.getElementById('appList');
