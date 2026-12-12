@@ -209,6 +209,26 @@ fn relaunch_as_admin(app: tauri::AppHandle) -> Result<(), String> {
         app.exit(0);
     }
 
+    #[cfg(target_os = "macos")]
+    {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let exe_s = exe.to_string_lossy().replace('"', "\\\"");
+        let osa = format!(
+            "do shell script \"\\\"{exe_s}\\\" >/dev/null 2>&1 &\" with administrator privileges"
+        );
+        let out = std::process::Command::new("osascript")
+            .args(["-e", &osa])
+            .output()
+            .map_err(|e| e.to_string())?;
+        if !out.status.success() {
+            return Err("Administrator authorization was cancelled or failed.".to_string());
+        }
+        app.exit(0);
+    }
+
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let _ = app;
+
     Ok(())
 }
 

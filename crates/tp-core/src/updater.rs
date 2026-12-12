@@ -1,5 +1,6 @@
 use std::fs::{self, File};
 use std::io::Read;
+#[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -11,9 +12,12 @@ use crate::models::UpdateCheckResult;
 pub const DEFAULT_UPDATE_URL: &str =
     "https://github.com/sarthak2206-bit/TrafficPolice/releases/latest/download/version.json";
 
+#[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+#[cfg(windows)]
 const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
 
+#[cfg(windows)]
 fn encode_ps_base64(script: &str) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut bytes = Vec::with_capacity(script.len() * 2);
@@ -56,6 +60,8 @@ pub enum UpdaterError {
 pub struct UpdateManifest {
     pub version: String,
     pub url: String,
+    #[serde(default)]
+    pub mac_url: Option<String>,
 }
 
 pub fn parse_manifest(raw: &str) -> Result<UpdateManifest, UpdaterError> {
@@ -87,12 +93,29 @@ pub fn verify_pe_binary(path: &Path) -> Result<(), UpdaterError> {
         ));
     }
     let mut file = File::open(path)?;
-    let mut magic = [0u8; 2];
-    file.read_exact(&mut magic)?;
-    if &magic != b"MZ" {
-        return Err(UpdaterError::Message(
-            "Downloaded file is not a valid Windows PE executable (missing MZ header).".into(),
-        ));
+    #[cfg(windows)]
+    {
+        let mut magic = [0u8; 2];
+        file.read_exact(&mut magic)?;
+        if &magic != b"MZ" {
+            return Err(UpdaterError::Message(
+                "Downloaded file is not a valid Windows PE executable (missing MZ header).".into(),
+            ));
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let mut magic = [0u8; 4];
+        file.read_exact(&mut magic)?;
+        let valid_macho = matches!(
+            magic,
+            [0xCF, 0xFA, 0xED, 0xFE] | [0xFE, 0xED, 0xFA, 0xCF] | [0xCA, 0xFE, 0xBA, 0xBE]
+        );
+        if !valid_macho && &magic[..2] != b"MZ" {
+            return Err(UpdaterError::Message(
+                "Downloaded file is not a valid macOS Mach-O executable.".into(),
+            ));
+        }
     }
     Ok(())
 }
@@ -121,10 +144,22 @@ fn is_http_url(s: &str) -> bool {
     low.starts_with("http://") || low.starts_with("https://")
 }
 
+fn curl_command() -> Command {
+    #[cfg(windows)]
+    {
+        let mut c = Command::new("curl.exe");
+        c.creation_flags(CREATE_NO_WINDOW);
+        c
+    }
+    #[cfg(not(windows))]
+    {
+        Command::new("curl")
+    }
+}
+
 fn fetch_url_text(url: &str) -> Result<String, UpdaterError> {
-    let out = Command::new("curl.exe")
+    let out = curl_command()
         .args(["-fsSL", "--max-time", "15", url])
-        .creation_flags(CREATE_NO_WINDOW)
         .output()?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
@@ -137,9 +172,8 @@ fn fetch_url_text(url: &str) -> Result<String, UpdaterError> {
 
 fn download_url_file(url: &str, dest: &Path) -> Result<(), UpdaterError> {
     let dest_str = dest.to_string_lossy().to_string();
-    let out = Command::new("curl.exe")
+    let out = curl_command()
         .args(["-fsSL", "--max-time", "60", "-o", &dest_str, url])
-        .creation_flags(CREATE_NO_WINDOW)
         .output()?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
@@ -151,9 +185,8 @@ fn download_url_file(url: &str, dest: &Path) -> Result<(), UpdaterError> {
 }
 
 fn head_url_ok(url: &str) -> Result<(), UpdaterError> {
-    let out = Command::new("curl.exe")
+    let out = curl_command()
         .args(["-fsSIL", "--max-time", "15", url])
-        .creation_flags(CREATE_NO_WINDOW)
         .output()?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
@@ -290,7 +323,11 @@ pub fn stage_update_binary(source: &str) -> Result<PathBuf, UpdaterError> {
             fs::read_to_string(trimmed)?
         };
         let manifest = parse_manifest(&raw)?;
-        resolve_manifest_target(trimmed, &manifest.url)
+        #[cfg(target_os = "macos")]
+        let chosen_url = manifest.mac_url.as_deref().unwrap_or(&manifest.url);
+        #[cfg(not(target_os = "macos"))]
+        let chosen_url = &manifest.url;
+        resolve_manifest_target(trimmed, chosen_url)
     } else {
         trimmed.to_string()
     };
@@ -339,6 +376,7 @@ pub fn restart_with_staged_update() -> Result<String, UpdaterError> {
 
 /// Spawns a detached helper to swap `TrafficPolice.exe` -> `.old`, `.new` -> `.exe`, and relaunch,
 /// optionally passing `--minimized` when started from Windows boot tray mode.
+#[cfg(windows)]
 pub fn restart_with_staged_update_with_args(start_minimized: bool) -> Result<String, UpdaterError> {
     let (current_exe, new_path, old_path) = current_exe_paths()?;
     if !new_path.is_file() {
@@ -414,6 +452,24 @@ if ($swapped) {{
         .creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP)
         .spawn()?;
 
+    Ok(format!("Update staged at {}; restarting...", new_path.display()))
+}
+
+#[cfg(not(windows))]
+pub fn restart_with_staged_update_with_args(start_minimized: bool) -> Result<String, UpdaterError> {
+    let (current_exe, new_path, old_path) = current_exe_paths()?;
+    if !new_path.is_file() {
+        return Err(UpdaterError::Message("No staged update binary found.".into()));
+    }
+    let min_arg = if start_minimized { " --minimized" } else { "" };
+    let script = format!(
+        "sleep 1; chmod +x '{new}'; mv -f '{cur}' '{old}' 2>/dev/null || true; mv -f '{new}' '{cur}' && nohup '{cur}'{min} >/dev/null 2>&1 &",
+        new = new_path.display(),
+        cur = current_exe.display(),
+        old = old_path.display(),
+        min = min_arg,
+    );
+    Command::new("sh").args(["-c", &script]).spawn()?;
     Ok(format!("Update staged at {}; restarting...", new_path.display()))
 }
 

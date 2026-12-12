@@ -1,24 +1,34 @@
 use std::collections::{HashMap, HashSet};
-use std::ffi::c_void;
-use std::net::{Ipv4Addr, Ipv6Addr};
-use std::os::windows::process::CommandExt;
 use std::process::Command;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+#[cfg(windows)]
+use std::ffi::c_void;
+#[cfg(windows)]
+use std::net::{Ipv4Addr, Ipv6Addr};
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+#[cfg(windows)]
 use windows::core::PCWSTR;
+#[cfg(windows)]
 use windows::Win32::Foundation::{CloseHandle, ERROR_INSUFFICIENT_BUFFER, NO_ERROR};
+#[cfg(windows)]
 use windows::Win32::NetworkManagement::IpHelper::{
     FreeMibTable, GetExtendedTcpTable, GetExtendedUdpTable, GetIfTable2, MIB_IF_TABLE2,
     MIB_TCP6ROW_OWNER_PID, MIB_TCP6TABLE_OWNER_PID, MIB_TCPROW_OWNER_PID, MIB_TCPTABLE_OWNER_PID,
     MIB_UDP6ROW_OWNER_PID, MIB_UDP6TABLE_OWNER_PID, MIB_UDPROW_OWNER_PID, MIB_UDPTABLE_OWNER_PID,
     TCP_TABLE_OWNER_PID_ALL, UDP_TABLE_OWNER_PID,
 };
+#[cfg(windows)]
 use windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
+#[cfg(windows)]
 use windows::Win32::Networking::WinSock::{AF_INET, AF_INET6};
+#[cfg(windows)]
 use windows::Win32::System::Registry::{
     RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ, REG_DWORD,
     REG_EXPAND_SZ, REG_SZ, REG_VALUE_TYPE,
 };
+#[cfg(windows)]
 use windows::Win32::System::Threading::{
     GetProcessIoCounters, OpenProcess, IO_COUNTERS, PROCESS_QUERY_LIMITED_INFORMATION,
 };
@@ -26,8 +36,10 @@ use windows::Win32::System::Threading::{
 use crate::discovery::{normalize_path, stable_id};
 use crate::models::{AskPrompt, ConnectionInfo, Direction, ProxyInfo, RuleAction};
 
+#[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+#[cfg(windows)]
 fn tcp_state_name(state: u32) -> &'static str {
     match state {
         1 => "CLOSED",
@@ -46,10 +58,12 @@ fn tcp_state_name(state: u32) -> &'static str {
     }
 }
 
+#[cfg(windows)]
 fn net_port_to_host(raw: u32) -> u16 {
     u16::from_be((raw & 0xFFFF) as u16)
 }
 
+#[cfg(windows)]
 fn read_tcp_v4(pid_to_exe: &HashMap<u32, String>, out: &mut Vec<ConnectionInfo>) {
     let mut size: u32 = 0;
     let first = unsafe {
@@ -106,6 +120,7 @@ fn read_tcp_v4(pid_to_exe: &HashMap<u32, String>, out: &mut Vec<ConnectionInfo>)
     let _ = std::mem::size_of::<MIB_TCPROW_OWNER_PID>();
 }
 
+#[cfg(windows)]
 fn read_tcp_v6(pid_to_exe: &HashMap<u32, String>, out: &mut Vec<ConnectionInfo>) {
     let mut size: u32 = 0;
     let first = unsafe {
@@ -162,6 +177,7 @@ fn read_tcp_v6(pid_to_exe: &HashMap<u32, String>, out: &mut Vec<ConnectionInfo>)
     let _ = std::mem::size_of::<MIB_TCP6ROW_OWNER_PID>();
 }
 
+#[cfg(windows)]
 fn read_udp_v4(pid_to_exe: &HashMap<u32, String>, out: &mut Vec<ConnectionInfo>) {
     let mut size: u32 = 0;
     let first = unsafe {
@@ -217,6 +233,7 @@ fn read_udp_v4(pid_to_exe: &HashMap<u32, String>, out: &mut Vec<ConnectionInfo>)
     let _ = std::mem::size_of::<MIB_UDPROW_OWNER_PID>();
 }
 
+#[cfg(windows)]
 fn read_udp_v6(pid_to_exe: &HashMap<u32, String>, out: &mut Vec<ConnectionInfo>) {
     let mut size: u32 = 0;
     let first = unsafe {
@@ -273,6 +290,7 @@ fn read_udp_v6(pid_to_exe: &HashMap<u32, String>, out: &mut Vec<ConnectionInfo>)
 }
 
 /// Reads all active IPv4/IPv6 TCP and UDP connections mapped to PIDs and executable paths.
+#[cfg(windows)]
 pub fn get_active_connections(pid_to_exe: &HashMap<u32, String>) -> Vec<ConnectionInfo> {
     let mut conns = Vec::new();
     read_tcp_v4(pid_to_exe, &mut conns);
@@ -282,10 +300,12 @@ pub fn get_active_connections(pid_to_exe: &HashMap<u32, String>) -> Vec<Connecti
     conns
 }
 
+#[cfg(windows)]
 fn to_wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+#[cfg(windows)]
 fn query_reg_dword(hkey: HKEY, name: &str) -> Option<u32> {
     let wname = to_wide(name);
     let mut val_type = REG_VALUE_TYPE(0);
@@ -308,6 +328,7 @@ fn query_reg_dword(hkey: HKEY, name: &str) -> Option<u32> {
     }
 }
 
+#[cfg(windows)]
 fn query_reg_string(hkey: HKEY, name: &str) -> Option<String> {
     let wname = to_wide(name);
     let mut val_type = REG_VALUE_TYPE(0);
@@ -350,6 +371,7 @@ fn query_reg_string(hkey: HKEY, name: &str) -> Option<String> {
 }
 
 /// Detects Windows system proxy, environment proxy variables, and WinHTTP proxy settings.
+#[cfg(windows)]
 pub fn detect_proxies() -> ProxyInfo {
     let mut info = ProxyInfo::default();
 
@@ -403,6 +425,112 @@ pub fn detect_proxies() -> ProxyInfo {
         }
     }
 
+    info
+}
+
+#[cfg(not(windows))]
+fn split_host_port(endpoint: &str) -> (String, u16) {
+    let trimmed = endpoint.trim();
+    if let Some(rest) = trimmed.strip_prefix('[') {
+        if let Some((host, port_s)) = rest.split_once("]:") {
+            return (host.to_string(), port_s.parse::<u16>().unwrap_or(0));
+        }
+    }
+    if let Some((host, port_s)) = trimmed.rsplit_once(':') {
+        return (host.to_string(), port_s.parse::<u16>().unwrap_or(0));
+    }
+    (trimmed.to_string(), 0)
+}
+
+/// Reads active TCP/UDP sockets on macOS via `lsof -i -n -P -F pPnT`.
+#[cfg(not(windows))]
+pub fn get_active_connections(pid_to_exe: &HashMap<u32, String>) -> Vec<ConnectionInfo> {
+    let mut out = Vec::new();
+    let Ok(res) = Command::new("lsof").args(["-i", "-n", "-P", "-F", "pPnT"]).output() else {
+        return out;
+    };
+    let text = String::from_utf8_lossy(&res.stdout);
+    let mut cur_pid: u32 = 0;
+    let mut cur_proto = String::from("TCP");
+    let mut cur_name = String::new();
+    let mut cur_state = String::from("ACTIVE");
+
+    for line in text.lines() {
+        let Some(tag) = line.chars().next() else { continue };
+        let val = &line[tag.len_utf8()..];
+        match tag {
+            'p' => {
+                cur_pid = val.trim().parse::<u32>().unwrap_or(0);
+            }
+            'P' => {
+                cur_proto = val.trim().to_uppercase();
+            }
+            'n' => {
+                cur_name = val.trim().to_string();
+            }
+            'T' => {
+                if let Some(st) = val.strip_prefix("ST=") {
+                    cur_state = st.trim().to_string();
+                }
+                if cur_pid > 0 && !cur_name.is_empty() {
+                    let (local_s, remote_s) = cur_name
+                        .split_once("->")
+                        .unwrap_or((&cur_name, "*:0"));
+                    let (local_addr, local_port) = split_host_port(local_s);
+                    let (remote_addr, remote_port) = split_host_port(remote_s);
+                    out.push(ConnectionInfo {
+                        protocol: cur_proto.clone(),
+                        local_addr,
+                        local_port,
+                        remote_addr,
+                        remote_port,
+                        state: cur_state.clone(),
+                        pid: cur_pid,
+                        exe_path: pid_to_exe.get(&cur_pid).cloned().unwrap_or_default(),
+                    });
+                    cur_name.clear();
+                    cur_state = String::from("ACTIVE");
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Detects macOS system proxy via `scutil --proxy` and environment variables.
+#[cfg(not(windows))]
+pub fn detect_proxies() -> ProxyInfo {
+    let mut info = ProxyInfo::default();
+    if let Ok(out) = Command::new("scutil").arg("--proxy").output() {
+        let text = String::from_utf8_lossy(&out.stdout);
+        let mut host = None;
+        let mut port = None;
+        for line in text.lines() {
+            let t = line.trim();
+            if t.starts_with("HTTPEnable : 1")
+                || t.starts_with("HTTPSEnable : 1")
+                || t.starts_with("SOCKSEnable : 1")
+            {
+                info.system_proxy_enabled = true;
+            } else if let Some(v) = t.strip_prefix("HTTPProxy :") {
+                host = Some(v.trim().to_string());
+            } else if let Some(v) = t.strip_prefix("HTTPPort :") {
+                port = Some(v.trim().to_string());
+            }
+        }
+        if let (Some(h), Some(p)) = (host, port) {
+            info.system_proxy_server = Some(format!("{h}:{p}"));
+        }
+    }
+    for var in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy"] {
+        if let Ok(val) = std::env::var(var) {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                info.env_proxies.push(format!("{var}={trimmed}"));
+            }
+        }
+    }
     info
 }
 
@@ -490,6 +618,7 @@ impl AskTracker {
 }
 
 /// Reads total (rx_octets, tx_octets) across active non-loopback interfaces via `GetIfTable2` (Win10/11).
+#[cfg(windows)]
 pub fn read_system_if_octets() -> Option<(u64, u64)> {
     let mut table: *mut MIB_IF_TABLE2 = std::ptr::null_mut();
     if unsafe { GetIfTable2(&mut table) }.is_err() || table.is_null() {
@@ -518,6 +647,7 @@ pub fn read_system_if_octets() -> Option<(u64, u64)> {
 }
 
 /// Reads cumulative I/O transfer bytes for a process via `GetProcessIoCounters` (Win10/11, no elevation needed).
+#[cfg(windows)]
 pub fn read_process_io_bytes(pid: u32) -> Option<u64> {
     if pid <= 4 {
         return None;
@@ -537,6 +667,29 @@ pub fn read_process_io_bytes(pid: u32) -> Option<u64> {
             .saturating_add(counters.WriteTransferCount)
             .saturating_add(counters.OtherTransferCount),
     )
+}
+
+#[cfg(not(windows))]
+pub fn read_system_if_octets() -> Option<(u64, u64)> {
+    let out = Command::new("netstat").args(["-ib"]).output().ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut total_in = 0u64;
+    let mut total_out = 0u64;
+    for line in text.lines().skip(1) {
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        if cols.len() >= 10 && cols[0].starts_with("en") && cols[2].starts_with("<Link#") {
+            let ibytes = cols[6].parse::<u64>().unwrap_or(0);
+            let obytes = cols[9].parse::<u64>().unwrap_or(0);
+            total_in = total_in.saturating_add(ibytes);
+            total_out = total_out.saturating_add(obytes);
+        }
+    }
+    Some((total_in, total_out))
+}
+
+#[cfg(not(windows))]
+pub fn read_process_io_bytes(_pid: u32) -> Option<u64> {
+    None
 }
 
 /// Tracks system-wide and per-group network throughput (KB/s) and recent history.

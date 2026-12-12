@@ -1,16 +1,23 @@
 use std::collections::HashMap;
-use std::mem::size_of;
 use std::path::Path;
 
+#[cfg(windows)]
+use std::mem::size_of;
+#[cfg(windows)]
 use windows::core::PCWSTR;
+#[cfg(windows)]
 use windows::Win32::Graphics::Gdi::{
     DeleteObject, GetDC, GetDIBits, GetObjectW, ReleaseDC, BITMAP, BITMAPINFO, BITMAPINFOHEADER,
     BI_RGB, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ,
 };
+#[cfg(windows)]
 use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_NORMAL;
+#[cfg(windows)]
 use windows::Win32::UI::Shell::{SHGetFileInfoW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON};
+#[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, HICON, ICONINFO};
 
+#[cfg(windows)]
 fn to_wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
@@ -39,7 +46,9 @@ fn encode_base64(bytes: &[u8]) -> String {
     out
 }
 
+#[cfg(windows)]
 struct IconGuard(HICON);
+#[cfg(windows)]
 impl Drop for IconGuard {
     fn drop(&mut self) {
         if !self.0.is_invalid() {
@@ -50,7 +59,9 @@ impl Drop for IconGuard {
     }
 }
 
+#[cfg(windows)]
 struct BitmapGuard(HBITMAP);
+#[cfg(windows)]
 impl Drop for BitmapGuard {
     fn drop(&mut self) {
         if !self.0.is_invalid() {
@@ -61,7 +72,9 @@ impl Drop for BitmapGuard {
     }
 }
 
+#[cfg(windows)]
 struct DcGuard(HDC);
+#[cfg(windows)]
 impl Drop for DcGuard {
     fn drop(&mut self) {
         if !self.0.is_invalid() {
@@ -73,6 +86,7 @@ impl Drop for DcGuard {
 }
 
 /// Extracts the 32x32 application icon from a Windows `.exe` as a `data:image/bmp;base64,...` URL.
+#[cfg(windows)]
 pub fn extract_exe_icon_data_url(exe_path: &str) -> Option<String> {
     if exe_path.is_empty() || exe_path.starts_with("system://") || !Path::new(exe_path).is_file() {
         return None;
@@ -190,6 +204,44 @@ pub fn extract_exe_icon_data_url(exe_path: &str) -> Option<String> {
     bmp.extend_from_slice(&pixels);
 
     Some(format!("data:image/bmp;base64,{}", encode_base64(&bmp)))
+}
+
+/// Extracts the 32x32 icon from a macOS `.app` bundle's `.icns` via `sips` as a PNG data URL.
+#[cfg(not(windows))]
+pub fn extract_exe_icon_data_url(exe_path: &str) -> Option<String> {
+    let mut cur = Path::new(exe_path);
+    let mut app_root = None;
+    while let Some(p) = cur.parent() {
+        if cur.extension().is_some_and(|e| e == "app") {
+            app_root = Some(cur.to_path_buf());
+            break;
+        }
+        cur = p;
+    }
+    let app_dir = app_root?;
+    let res_dir = app_dir.join("Contents").join("Resources");
+    let icns = std::fs::read_dir(&res_dir)
+        .ok()?
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .find(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("icns")))?;
+    let tmp_png = std::env::temp_dir().join(format!(
+        "tp_icon_{}.png",
+        icns.file_stem()?.to_string_lossy().replace(' ', "_")
+    ));
+    let out = std::process::Command::new("sips")
+        .args(["-s", "format", "png", "-z", "32", "32"])
+        .arg(&icns)
+        .arg("--out")
+        .arg(&tmp_png)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let bytes = std::fs::read(&tmp_png).ok()?;
+    let _ = std::fs::remove_file(&tmp_png);
+    Some(format!("data:image/png;base64,{}", encode_base64(&bytes)))
 }
 
 /// In-memory cache for extracted `.exe` icons keyed by normalized path.

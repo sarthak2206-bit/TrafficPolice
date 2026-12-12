@@ -1,18 +1,24 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
-use std::mem::size_of;
 use std::path::{Path, PathBuf};
 
+#[cfg(windows)]
+use std::mem::size_of;
+#[cfg(windows)]
 use windows::core::{PCWSTR, PWSTR};
+#[cfg(windows)]
 use windows::Win32::Foundation::{CloseHandle, ERROR_NO_MORE_ITEMS, HANDLE};
+#[cfg(windows)]
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
+#[cfg(windows)]
 use windows::Win32::System::Registry::{
     RegCloseKey, RegEnumKeyExW, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER,
     HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY, REG_EXPAND_SZ, REG_SZ,
     REG_VALUE_TYPE,
 };
+#[cfg(windows)]
 use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
@@ -51,8 +57,10 @@ pub struct DiscoveredGroup {
     pub executables: Vec<DiscoveredExe>,
 }
 
+#[cfg(windows)]
 struct OwnedHandle(HANDLE);
 
+#[cfg(windows)]
 impl Drop for OwnedHandle {
     fn drop(&mut self) {
         if !self.0.is_invalid() {
@@ -63,8 +71,10 @@ impl Drop for OwnedHandle {
     }
 }
 
+#[cfg(windows)]
 struct OwnedHKey(HKEY);
 
+#[cfg(windows)]
 impl Drop for OwnedHKey {
     fn drop(&mut self) {
         if !self.0.is_invalid() {
@@ -94,10 +104,12 @@ pub fn normalize_path(path: &str) -> String {
         .to_lowercase()
 }
 
+#[cfg(windows)]
 fn to_wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+#[cfg(windows)]
 fn reg_query_string(hkey: HKEY, value_name: &str) -> Option<String> {
     let wname = to_wide(value_name);
     let mut val_type = REG_VALUE_TYPE(0);
@@ -230,6 +242,7 @@ fn infer_install_location(
     None
 }
 
+#[cfg(windows)]
 fn read_uninstall_key(root: HKEY, subkey: &str, extra_flags: u32) -> Vec<InstalledApp> {
     let mut apps = Vec::new();
     let wsub = to_wide(subkey);
@@ -325,6 +338,7 @@ fn read_uninstall_key(root: HKEY, subkey: &str, extra_flags: u32) -> Vec<Install
 }
 
 /// Discovers installed Windows applications from HKLM, WOW6432Node, and HKCU Uninstall keys.
+#[cfg(windows)]
 pub fn discover_installed_apps() -> Vec<InstalledApp> {
     let mut raw = Vec::new();
     let uninstall_path = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall";
@@ -361,6 +375,7 @@ pub fn discover_installed_apps() -> Vec<InstalledApp> {
     deduped
 }
 
+#[cfg(windows)]
 fn query_process_image_path(pid: u32) -> Option<String> {
     if pid <= 4 {
         return None;
@@ -380,6 +395,7 @@ fn query_process_image_path(pid: u32) -> Option<String> {
 }
 
 /// Enumerates currently running processes and their executable paths.
+#[cfg(windows)]
 pub fn enumerate_running_processes() -> Vec<RunningProcess> {
     let mut procs = Vec::new();
     let Ok(snapshot) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else {
@@ -420,6 +436,92 @@ pub fn enumerate_running_processes() -> Vec<RunningProcess> {
         }
     }
 
+    procs
+}
+
+/// Discovers installed `.app` bundles on macOS (`/Applications` and `~/Applications`).
+#[cfg(not(windows))]
+pub fn discover_installed_apps() -> Vec<InstalledApp> {
+    let mut roots = vec![PathBuf::from("/Applications")];
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        roots.push(home.join("Applications"));
+    }
+    let mut apps = Vec::new();
+    for root in roots {
+        let Ok(entries) = fs::read_dir(&root) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().is_some_and(|e| e == "app") && path.is_dir() {
+                let name = path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("App")
+                    .to_string();
+                let macos_dir = path.join("Contents").join("MacOS");
+                let mut exes = Vec::new();
+                if let Ok(bins) = fs::read_dir(&macos_dir) {
+                    for bin in bins.flatten() {
+                        let bp = bin.path();
+                        if bp.is_file() {
+                            exes.push(bp.to_string_lossy().to_string());
+                        }
+                    }
+                }
+                if !exes.is_empty() {
+                    apps.push(InstalledApp {
+                        name,
+                        publisher: None,
+                        install_location: Some(path.to_string_lossy().to_string()),
+                        exes,
+                    });
+                }
+            }
+        }
+    }
+    apps
+}
+
+/// Enumerates currently running processes on macOS via `ps -axo pid=,ppid=,comm=`.
+#[cfg(not(windows))]
+pub fn enumerate_running_processes() -> Vec<RunningProcess> {
+    let mut procs = Vec::new();
+    let Ok(out) = std::process::Command::new("ps")
+        .args(["-axo", "pid=,ppid=,comm="])
+        .output()
+    else {
+        return procs;
+    };
+    let text = String::from_utf8_lossy(&out.stdout);
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let mut parts = trimmed.splitn(2, char::is_whitespace);
+        let Some(pid_s) = parts.next() else { continue };
+        let rest1 = parts.next().unwrap_or("").trim_start();
+        let mut parts2 = rest1.splitn(2, char::is_whitespace);
+        let Some(ppid_s) = parts2.next() else { continue };
+        let comm = parts2.next().unwrap_or("").trim();
+        let Ok(pid) = pid_s.trim().parse::<u32>() else { continue };
+        let parent_pid = ppid_s.trim().parse::<u32>().unwrap_or(0);
+        if comm.is_empty() || !comm.starts_with('/') {
+            continue;
+        }
+        let name = Path::new(comm)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(comm)
+            .to_string();
+        procs.push(RunningProcess {
+            pid,
+            parent_pid,
+            exe_path: comm.to_string(),
+            name,
+        });
+    }
     procs
 }
 

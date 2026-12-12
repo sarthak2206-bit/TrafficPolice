@@ -1,7 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(windows)]
 mod installer;
 
+#[cfg(windows)]
 use installer::{
     default_install_dir, is_elevated, pick_install_folder, run_install, run_uninstall,
     InstallOptions,
@@ -13,6 +15,7 @@ use tao::event_loop::{ControlFlow, EventLoopBuilder};
 use tao::window::WindowBuilder;
 use wry::WebViewBuilder;
 
+#[cfg(windows)]
 #[derive(Debug)]
 enum UserEvent {
     EvalJs(String),
@@ -62,6 +65,7 @@ fn parse_cli() -> (bool, bool, Option<String>, bool, bool, bool) {
     (silent, uninstall, dir, desktop, start_menu, launch)
 }
 
+#[cfg(windows)]
 fn main() {
     let (silent, uninstall_mode, cli_dir, desktop, start_menu, launch) = parse_cli();
 
@@ -183,6 +187,10 @@ fn main() {
     });
 }
 
+#[cfg(not(windows))]
+fn main() {}
+
+#[cfg(windows)]
 const INSTALLER_HTML: &str = r#"<!DOCTYPE html>
 <html lang="en">
 <head>

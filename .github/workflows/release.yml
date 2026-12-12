@@ -4,6 +4,7 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -27,22 +28,113 @@ jobs:
       - name: Build TrafficPolice-Setup (release)
         run: cargo build --release -p tp-installer
 
-      - name: Prepare release assets
+      - name: Prepare Windows assets
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item target\release\TrafficPolice.exe dist\TrafficPolice.exe -Force
-          Copy-Item target\release\TrafficPolice-Setup.exe dist\TrafficPolice-Setup.exe -Force
+          New-Item -ItemType Directory -Force -Path dist-win | Out-Null
+          Copy-Item target\release\TrafficPolice.exe dist-win\TrafficPolice.exe -Force
+          Copy-Item target\release\TrafficPolice-Setup.exe dist-win\TrafficPolice-Setup.exe -Force
           $tag = "${{ github.ref_name }}"
           $ver = $tag.TrimStart("v")
           $manifest = @{
             version = $ver
             url = "https://github.com/sarthak2206-bit/TrafficPolice/releases/latest/download/TrafficPolice.exe"
+            mac_url = "https://github.com/sarthak2206-bit/TrafficPolice/releases/latest/download/TrafficPolice-macOS-arm64"
           } | ConvertTo-Json
-          Set-Content -Path dist\version.json -Value $manifest -Encoding UTF8
+          Set-Content -Path dist-win\version.json -Value $manifest -Encoding UTF8
 
-      - name: Publish GitHub Release
-        shell: pwsh
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-assets
+          path: dist-win/*
+
+  build-macos:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Install Rust stable (Apple Silicon aarch64)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run tp-core tests on macOS
+        run: cargo test -p tp-core --target aarch64-apple-darwin
+
+      - name: Build TrafficPolice for Apple Silicon (M1+)
+        run: cargo build --release -p traffic-police --target aarch64-apple-darwin
+
+      - name: Package TrafficPolice.app and DMG
+        run: |
+          mkdir -p dist-mac dmg_stage
+          APP="dmg_stage/TrafficPolice.app"
+          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+          cp target/aarch64-apple-darwin/release/TrafficPolice "$APP/Contents/MacOS/TrafficPolice"
+          chmod +x "$APP/Contents/MacOS/TrafficPolice"
+          cp target/aarch64-apple-darwin/release/TrafficPolice dist-mac/TrafficPolice-macOS-arm64
+
+          mkdir -p AppIcon.iconset
+          for sz in 16 32 128 256; do
+            sips -z $sz $sz src-tauri/icons/icon.png --out AppIcon.iconset/icon_${sz}x${sz}.png >/dev/null
+          done
+          cp AppIcon.iconset/icon_32x32.png AppIcon.iconset/icon_16x16@2x.png
+          cp AppIcon.iconset/icon_256x256.png AppIcon.iconset/icon_128x128@2x.png
+          iconutil -c icns AppIcon.iconset -o "$APP/Contents/Resources/AppIcon.icns" || true
+
+          VER="${GITHUB_REF_NAME#v}"
+          cat > "$APP/Contents/Info.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleName</key><string>TrafficPolice</string>
+            <key>CFBundleDisplayName</key><string>TrafficPolice</string>
+            <key>CFBundleIdentifier</key><string>com.trafficpolice.app</string>
+            <key>CFBundleVersion</key><string>${VER}</string>
+            <key>CFBundleShortVersionString</key><string>${VER}</string>
+            <key>CFBundleExecutable</key><string>TrafficPolice</string>
+            <key>CFBundleIconFile</key><string>AppIcon</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>LSMinimumSystemVersion</key><string>11.0</string>
+            <key>NSHighResolutionCapable</key><true/>
+          </dict>
+          </plist>
+          EOF
+
+          ln -s /Applications dmg_stage/Applications
+          hdiutil create -volname "TrafficPolice" -srcfolder dmg_stage -ov -format UDZO dist-mac/TrafficPolice-AppleSilicon.dmg
+
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-assets
+          path: dist-mac/*
+
+  publish-release:
+    needs: [build-windows, build-macos]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download Windows artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-assets
+          path: release-assets
+
+      - name: Download macOS artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: macos-assets
+          path: release-assets
+
+      - name: Publish GitHub Release (Windows + macOS)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release create "${{ github.ref_name }}" dist/* --title "TrafficPolice ${{ github.ref_name }}" --notes "Automated release ${{ github.ref_name }}"
+        run: |
+          gh release create "${{ github.ref_name }}" release-assets/* \
+            --title "TrafficPolice ${{ github.ref_name }}" \
+            --notes "Cross-platform release ${{ github.ref_name }} (Windows x64 + macOS Apple Silicon M1+)"

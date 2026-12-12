@@ -1,40 +1,42 @@
-use std::fs;
-use std::mem::size_of;
-use std::path::{Path, PathBuf};
+#[cfg(windows)]
+mod platform {
+    use std::fs;
+    use std::mem::size_of;
+    use std::path::{Path, PathBuf};
 
-use serde::{Deserialize, Serialize};
-use windows::core::{BSTR, HRESULT};
-use windows::Win32::Foundation::{CloseHandle, HANDLE, RPC_E_CHANGED_MODE, VARIANT_TRUE};
-use windows::Win32::NetworkManagement::WindowsFirewall::{
-    INetFwPolicy2, INetFwRule, NetFwPolicy2, NetFwRule, NET_FW_ACTION, NET_FW_ACTION_ALLOW,
-    NET_FW_ACTION_BLOCK, NET_FW_IP_PROTOCOL_ANY, NET_FW_PROFILE2_ALL,
-    NET_FW_PROFILE2_DOMAIN, NET_FW_PROFILE2_PRIVATE, NET_FW_PROFILE2_PUBLIC,
-    NET_FW_PROFILE_TYPE2, NET_FW_RULE_DIR_IN, NET_FW_RULE_DIR_OUT,
-};
-use windows::Win32::Security::{
-    GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
-};
-use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_APARTMENTTHREADED,
-};
-use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    use serde::{Deserialize, Serialize};
+    use windows::core::{BSTR, HRESULT};
+    use windows::Win32::Foundation::{CloseHandle, HANDLE, RPC_E_CHANGED_MODE, VARIANT_TRUE};
+    use windows::Win32::NetworkManagement::WindowsFirewall::{
+        INetFwPolicy2, INetFwRule, NetFwPolicy2, NetFwRule, NET_FW_ACTION, NET_FW_ACTION_ALLOW,
+        NET_FW_ACTION_BLOCK, NET_FW_IP_PROTOCOL_ANY, NET_FW_PROFILE2_ALL,
+        NET_FW_PROFILE2_DOMAIN, NET_FW_PROFILE2_PRIVATE, NET_FW_PROFILE2_PUBLIC,
+        NET_FW_PROFILE_TYPE2, NET_FW_RULE_DIR_IN, NET_FW_RULE_DIR_OUT,
+    };
+    use windows::Win32::Security::{
+        GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
+    };
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_APARTMENTTHREADED,
+    };
+    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
-use crate::discovery::{normalize_path, stable_id};
-use crate::models::{Direction, RuleAction};
+    use crate::discovery::{normalize_path, stable_id};
+    use crate::models::{Direction, RuleAction};
 
-const RULE_PREFIX: &str = "TrafficPolice_";
-const LOCKDOWN_IN_RULE: &str = "TrafficPolice_MasterLockdown_In";
-const LOCKDOWN_OUT_RULE: &str = "TrafficPolice_MasterLockdown_Out";
+    const RULE_PREFIX: &str = "TrafficPolice_";
+    const LOCKDOWN_IN_RULE: &str = "TrafficPolice_MasterLockdown_In";
+    const LOCKDOWN_OUT_RULE: &str = "TrafficPolice_MasterLockdown_Out";
 
-#[derive(Debug, thiserror::Error)]
-pub enum FirewallError {
-    #[error("Windows COM/Firewall error: {0}")]
-    Com(#[from] windows::core::Error),
-    #[error("I/O error: {0}")]
-    Io(#[from] std::io::Error),
-    #[error("Serialization error: {0}")]
-    Json(#[from] serde_json::Error),
-}
+    #[derive(Debug, thiserror::Error)]
+    pub enum FirewallError {
+        #[error("Windows COM/Firewall error: {0}")]
+        Com(#[from] windows::core::Error),
+        #[error("I/O error: {0}")]
+        Io(#[from] std::io::Error),
+        #[error("Serialization error: {0}")]
+        Json(#[from] serde_json::Error),
+    }
 
 struct ComGuard {
     should_uninit: bool,
@@ -254,3 +256,83 @@ pub fn set_master_lockdown(enabled: bool, data_dir: &Path) -> Result<(), Firewal
 
     Ok(())
 }
+}
+
+#[cfg(not(windows))]
+mod platform {
+    use std::io::Write;
+    use std::path::Path;
+    use std::process::{Command, Stdio};
+
+    use crate::models::{Direction, RuleAction};
+
+    #[derive(Debug, thiserror::Error)]
+    pub enum FirewallError {
+        #[error("macOS firewall error: {0}")]
+        Message(String),
+        #[error("I/O error: {0}")]
+        Io(#[from] std::io::Error),
+    }
+
+    pub fn is_elevated() -> bool {
+        Command::new("id")
+            .arg("-u")
+            .output()
+            .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "0")
+    }
+
+    pub fn apply_exe_rule(
+        exe_path: &str,
+        _direction: Direction,
+        action: RuleAction,
+    ) -> Result<(), FirewallError> {
+        if exe_path.is_empty() || exe_path.starts_with("system://") {
+            return Ok(());
+        }
+        let flag = match action {
+            RuleAction::Allow => "--unblockapp",
+            RuleAction::Block | RuleAction::Ask => "--blockapp",
+        };
+        let out = Command::new("/usr/libexec/ApplicationFirewall/socketfilterfw")
+            .args([flag, exe_path])
+            .output()?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            return Err(FirewallError::Message(format!("socketfilterfw failed: {err}")));
+        }
+        Ok(())
+    }
+
+    pub fn remove_exe_rule(exe_path: &str, _direction: Direction) -> Result<(), FirewallError> {
+        apply_exe_rule(exe_path, Direction::Inbound, RuleAction::Allow)
+    }
+
+    pub fn set_master_lockdown(enabled: bool, _data_dir: &Path) -> Result<(), FirewallError> {
+        if enabled {
+            let _ = Command::new("pfctl").arg("-e").output();
+            let mut child = Command::new("pfctl")
+                .args(["-a", "com.trafficpolice", "-f", "-"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .spawn()?;
+            if let Some(mut stdin) = child.stdin.take() {
+                let _ = stdin.write_all(b"block drop quick all\n");
+            }
+            let out = child.wait_with_output()?;
+            if !out.status.success() {
+                let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                return Err(FirewallError::Message(format!("pfctl lockdown failed: {err}")));
+            }
+        } else {
+            let _ = Command::new("pfctl")
+                .args(["-a", "com.trafficpolice", "-F", "all"])
+                .output();
+        }
+        Ok(())
+    }
+}
+
+pub use platform::{
+    apply_exe_rule, is_elevated, remove_exe_rule, set_master_lockdown, FirewallError,
+};
