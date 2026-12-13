@@ -136,5 +136,6 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release create "${{ github.ref_name }}" release-assets/* \
+            --repo "${{ github.repository }}" \
             --title "TrafficPolice ${{ github.ref_name }}" \
             --notes "Cross-platform release ${{ github.ref_name }} (Windows x64 + macOS Apple Silicon M1+)"
