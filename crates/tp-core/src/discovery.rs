@@ -1,4 +1,6 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
+#[cfg(windows)]
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -215,6 +217,7 @@ pub fn scan_dir_for_exes(dir: &Path, max_depth: usize, max_files: usize) -> Vec<
     results
 }
 
+#[cfg(windows)]
 fn infer_install_location(
     install_loc: Option<String>,
     display_icon: Option<String>,
@@ -526,9 +529,10 @@ pub fn enumerate_running_processes() -> Vec<RunningProcess> {
 }
 
 fn exe_display_name(exe_path: &str) -> String {
-    Path::new(exe_path)
-        .file_name()
-        .and_then(|n| n.to_str())
+    exe_path
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|s| !s.is_empty())
         .unwrap_or(exe_path)
         .to_string()
 }
